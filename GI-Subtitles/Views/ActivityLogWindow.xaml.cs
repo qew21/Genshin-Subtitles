@@ -323,6 +323,10 @@ namespace GI_Subtitles.Views
         {
             switch (job)
             {
+                case OperatorJob.SubtitleLayout:
+                    return "SubtitleLayout_Job";
+                case OperatorJob.AutoRecognition:
+                    return "Config_AutoRecognizeGame";
                 case OperatorJob.StartRecognition:
                     return "ActivityLog_Job_StartRecognition";
                 case OperatorJob.StopRecognition:

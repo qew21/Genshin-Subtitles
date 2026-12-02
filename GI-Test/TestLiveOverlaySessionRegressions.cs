@@ -8,6 +8,26 @@ namespace GI_Test
     public class TestLiveOverlaySessionRegressions
     {
         [TestMethod]
+        public void StopAndResume_InvalidatesOldWorkerWithoutReleasingItsSlot()
+        {
+            LiveOverlaySession session = CreateSessionWithPairs(2);
+            session.StartRecognition();
+            session.Beat(PairFrameSample.ChangedAndStable(), PairFrameSample.ChangedAndStable());
+            session.StopRecognition(clearDisplay: true);
+            Assert.AreEqual(0, session.OcrQueue.Count);
+            Assert.AreEqual(0, session.BusyOcrPairIndex);
+            session.StartRecognition();
+            session.CompleteOcr(miss: false, content: "stale", header: "speaker");
+            Assert.AreEqual(string.Empty, session.PairBodies[0].Content);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            Assert.IsNull(session.BusyOcrPairIndex);
+            session.ResetOcrInterval();
+            session.Beat(PairFrameSample.ChangedAndStable(), PairFrameSample.Unchanged());
+            session.CompleteOcr(miss: false, content: "fresh");
+            Assert.AreEqual("fresh", session.PairBodies[0].Content);
+        }
+
+        [TestMethod]
         public void StableEmpty_InvalidatesBusyPairResult()
         {
             LiveOverlaySession session = CreateSessionWithPairs(1);
@@ -15,7 +35,10 @@ namespace GI_Test
             session.Beat(PairFrameSample.ChangedAndStable());
             Assert.AreEqual(0, session.BusyOcrPairIndex);
 
+            int? slot = session.BusyOcrSlot, generation = session.BusyOcrGeneration;
+            Assert.IsTrue(session.IsOcrWorkCurrent(slot, generation));
             session.Beat(PairFrameSample.StableNoText());
+            Assert.IsFalse(session.IsOcrWorkCurrent(slot, generation));
             Assert.AreEqual(string.Empty, session.PairBodies[0].Content);
 
             // A result from the frame that preceded the stable empty frame is stale.

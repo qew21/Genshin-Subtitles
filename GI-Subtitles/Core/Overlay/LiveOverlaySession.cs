@@ -149,6 +149,12 @@ namespace GI_Subtitles.Core.Overlay
             get { return _busyPairIndex.HasValue ? (int?)_busyOcrGeneration : null; }
         }
 
+        public bool IsOcrWorkCurrent(int? slot, int? generation)
+        {
+            return slot.HasValue && generation.HasValue && _busyPairIndex == slot &&
+                _busyOcrGeneration == generation.Value && GetSlotGeneration(slot.Value) == generation.Value;
+        }
+
         public int? BusyOcrPairIndex
         {
             get
