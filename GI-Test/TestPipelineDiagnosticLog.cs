@@ -34,7 +34,13 @@ namespace GI_Test
                 var rows = Directory.GetFiles(dir).Where(path => path != current && path != unrelated).SelectMany(File.ReadAllLines).ToArray();
                 Assert.AreEqual(2, rows.Length);
                 Assert.AreEqual(3L, JsonConvert.DeserializeObject<PipelineDiagnosticRecord>(rows[1]).Id);
-                Assert.AreEqual(0, errors.Count);
+                lock (errors)
+                {
+                    // Dispose has a short UI-thread wait budget. The worker can still finish
+                    // successfully after reporting that its shutdown flush is pending.
+                    var failures = errors.Where(message => message != "Performance diagnostic shutdown flush is still pending.").ToArray();
+                    Assert.AreEqual(0, failures.Length, string.Join(Environment.NewLine, failures));
+                }
             }
             finally { Directory.Delete(dir, true); }
         }
@@ -45,6 +51,8 @@ namespace GI_Test
             DateTime now = new DateTime(2026, 12, 2, 12, 0, 0, DateTimeKind.Utc);
             Assert.IsTrue(PipelineDiagnosticLog.IsExpiredOwnedFile("performance-2026112911-123-abcd1234.jsonl", now));
             Assert.IsFalse(PipelineDiagnosticLog.IsExpiredOwnedFile("performance-2026112912-123-abcd1234.jsonl", now));
+            Assert.IsFalse(PipelineDiagnosticLog.IsExpiredOwnedFile("performance-2026112912-123-abcd1234.jsonl", now.AddMinutes(59)));
+            Assert.IsTrue(PipelineDiagnosticLog.IsExpiredOwnedFile("performance-2026112912-123-abcd1234.jsonl", now.AddHours(1)));
             Assert.IsFalse(PipelineDiagnosticLog.IsExpiredOwnedFile("performance-not-my-file.jsonl", now));
             Assert.IsFalse(PipelineDiagnosticLog.IsExpiredOwnedFile("app.log", now));
         }

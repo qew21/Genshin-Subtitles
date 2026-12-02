@@ -52,7 +52,8 @@ namespace GI_Subtitles.Core.Overlay
         {
             Match match = Owned.Match(Path.GetFileName(path));
             return match.Success && DateTime.TryParseExact(match.Groups[1].Value, "yyyyMMddHH", CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime hour) && hour < nowUtc.AddDays(-3);
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime hour) &&
+                nowUtc - hour >= TimeSpan.FromHours(73);
         }
 
         private void Cleanup(DateTime now)
@@ -83,7 +84,7 @@ namespace GI_Subtitles.Core.Overlay
                         if (now - lastCleanup >= TimeSpan.FromHours(1)) { Cleanup(now); lastCleanup = now; }
                         if (_queue.TryTake(out PipelineDiagnosticRecord record, 1000))
                         {
-                            string hour = now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture);
+                            string hour = _utcNow().ToString("yyyyMMddHH", CultureInfo.InvariantCulture);
                             if (writer == null || currentHour != hour)
                             {
                                 writer?.Dispose();
