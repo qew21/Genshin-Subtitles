@@ -5158,7 +5158,8 @@ namespace GI_Subtitles.Views
 #if !BORDERLESS_CAPTURE_PREVIEW
             if (!_useLegacyScreenCapture && _overlaySession.HasValidCapture)
             {
-                screen = _dwmCapture.GetClientBounds(_overlaySession.AppliedGame);
+                string game = _overlaySession.AppliedGame;
+                screen = _dwmCapture.GetClientBounds(game, RequiredCaptureWindow(game));
                 return true;
             }
 #endif
@@ -5946,9 +5947,11 @@ namespace GI_Subtitles.Views
         private Bitmap CaptureRectangle(System.Drawing.Rectangle bounds)
         {
 #if BORDERLESS_CAPTURE_PREVIEW
-            return _borderlessCapture.Capture(_overlaySession.AppliedGame, bounds);
+            string game = _overlaySession.AppliedGame;
+            return _borderlessCapture.Capture(game, bounds, RequiredCaptureWindow(game));
 #else
-            return _useLegacyScreenCapture ? CaptureLegacyRectangle(bounds) : _dwmCapture.Capture(_overlaySession.AppliedGame, bounds);
+            return _useLegacyScreenCapture ? CaptureLegacyRectangle(bounds) :
+                _dwmCapture.Capture(game, bounds, requiredWindow: RequiredCaptureWindow(game));
 #endif
         }
 
@@ -5962,7 +5965,9 @@ namespace GI_Subtitles.Views
                 return new Bitmap(crop, Math.Max(1, (int)Math.Round(bounds.Width * scale)), Math.Max(1, (int)Math.Round(bounds.Height * scale)));
             }
 #else
-            return _useLegacyScreenCapture ? CaptureLegacyRectangleScaled(bounds, maxSide) : _dwmCapture.Capture(_overlaySession.AppliedGame, bounds, maxSide);
+            string game = _overlaySession.AppliedGame;
+            return _useLegacyScreenCapture ? CaptureLegacyRectangleScaled(bounds, maxSide) :
+                _dwmCapture.Capture(game, bounds, maxSide, RequiredCaptureWindow(game));
 #endif
         }
 

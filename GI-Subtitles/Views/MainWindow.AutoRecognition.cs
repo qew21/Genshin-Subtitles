@@ -14,8 +14,7 @@ namespace GI_Subtitles.Views
         private readonly DispatcherTimer _gameWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
         private bool _gameProbeBusy, _recognitionClosing, _autoRecognitionInitialized;
         private int _recognitionEpoch;
-        private IntPtr _watchedGameWindow;
-        private string _watchedGame;
+        private volatile Tuple<string, IntPtr> _watchedGame;
         private string _autoStatusKey;
 
         private void InitializeAutoRecognition()
@@ -27,6 +26,13 @@ namespace GI_Subtitles.Views
         }
 
         private bool AutomaticRecognitionEnabled => Config.Get("AutoRecognizeGame", false);
+
+        private IntPtr? RequiredCaptureWindow(string game)
+        {
+            if (!AutomaticRecognitionEnabled) return null;
+            var watched = _watchedGame;
+            return watched != null && string.Equals(watched.Item1, game, StringComparison.Ordinal) ? watched.Item2 : IntPtr.Zero;
+        }
 
         private string RecognitionBlockedReason()
         {
@@ -51,10 +57,11 @@ namespace GI_Subtitles.Views
                 IntPtr handle = IntPtr.Zero;
                 GamePresence presence = await Task.Run(() => GameWindowLocator.Probe(game, out handle));
                 if (_recognitionClosing || !AutomaticRecognitionEnabled || game != _overlaySession.AppliedGame) return;
-                if (_watchedGame != game || (_watchedGameWindow != IntPtr.Zero && handle != _watchedGameWindow))
+                var watched = _watchedGame;
+                if (watched?.Item1 != game || (watched.Item2 != IntPtr.Zero && handle != watched.Item2))
                     SetRecognitionRunning(false);
-                _watchedGame = game;
-                _watchedGameWindow = handle;
+                if (watched?.Item1 != game || watched.Item2 != handle)
+                    _watchedGame = Tuple.Create(game, handle);
                 if (presence == GamePresence.Foreground && !GameWindowLocator.IsForegroundGameWindow(handle))
                     presence = GamePresence.Background;
                 string blocked = RecognitionBlockedReason();
@@ -134,9 +141,9 @@ namespace GI_Subtitles.Views
                 _lastDialogueOptionHash = null;
                 _lastDialogueOptions.Clear();
 #if BORDERLESS_CAPTURE_PREVIEW
-                _borderlessCapture.ResetCapture();
+                _borderlessCapture.RequestReset();
 #else
-                _dwmCapture.Reset();
+                _dwmCapture.RequestReset();
 #endif
                 SwitchIcon("mask.ico");
             }
@@ -156,7 +163,8 @@ namespace GI_Subtitles.Views
         private bool AllowAutomaticCapture()
         {
             if (!AutomaticRecognitionEnabled) return true;
-            if (_overlaySession.RecognitionRunning && GameWindowLocator.IsForegroundGameWindow(_watchedGameWindow))
+            if (_overlaySession.RecognitionRunning &&
+                GameWindowLocator.IsForegroundGameWindow(RequiredCaptureWindow(_overlaySession.AppliedGame) ?? IntPtr.Zero))
                 return true;
             SetRecognitionRunning(false);
             return false;

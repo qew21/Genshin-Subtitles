@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.Foundation.Metadata;
 using Windows.Graphics.Capture;
@@ -57,6 +58,7 @@ namespace GI_Subtitles.Core.Screen
         private IntPtr _window;
         private GameWindowCaptureSource _source;
         private bool _disposed;
+        private int _resetRequested;
 
         internal async Task AuthorizeAsync()
         {
@@ -75,7 +77,7 @@ namespace GI_Subtitles.Core.Screen
             _authorized = true;
         }
 
-        internal Bitmap Capture(string game, Rectangle bounds)
+        internal Bitmap Capture(string game, Rectangle bounds, IntPtr? requiredWindow = null)
         {
             lock (_sync)
             {
@@ -84,7 +86,9 @@ namespace GI_Subtitles.Core.Screen
                     throw new InvalidOperationException("无边框窗口采集尚未就绪。");
                 }
 
-                if (!GameWindowLocator.TryFind(game, out GameWindowInfo window))
+                ApplyPendingReset();
+                if ((requiredWindow.HasValue && !GameWindowLocator.IsForegroundGameWindow(requiredWindow.Value)) ||
+                    !GameWindowLocator.TryFind(game, out GameWindowInfo window, requiredWindow.HasValue, requiredWindow))
                 {
                     ResetSource();
                     throw new InvalidOperationException($"找不到游戏窗口（{game}）。请先打开游戏。");
@@ -109,9 +113,15 @@ namespace GI_Subtitles.Core.Screen
             _window = IntPtr.Zero;
         }
 
-        internal void ResetCapture()
+        internal void RequestReset()
         {
-            lock (_sync) ResetSource();
+            if (Interlocked.Exchange(ref _resetRequested, 1) != 0) return;
+            _ = Task.Run(() => { lock (_sync) ApplyPendingReset(); });
+        }
+
+        private void ApplyPendingReset()
+        {
+            if (Interlocked.Exchange(ref _resetRequested, 0) != 0) ResetSource();
         }
 
         public void Dispose()

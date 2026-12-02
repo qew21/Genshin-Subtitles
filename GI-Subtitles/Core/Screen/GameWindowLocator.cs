@@ -46,8 +46,11 @@ namespace GI_Subtitles.Core.Screen
     /// </summary>
     public static class GameWindowLocator
     {
-        internal static bool IsKnownGameProcess(string game, string processName) =>
-            ProcessAliases.TryGetValue(game ?? string.Empty, out string[] aliases) && ContainsIgnoreCase(aliases, processName);
+        internal static bool MatchesCaptureIdentity(string game, string processName, string title) =>
+            ProcessAliases.TryGetValue(game ?? string.Empty, out string[] aliases) &&
+            ContainsIgnoreCase(aliases, processName) &&
+            (!string.Equals(processName, "Client-Win64-Shipping", StringComparison.OrdinalIgnoreCase) ||
+                ContainsAnyNormalized(title, TitleAliases[game]));
         internal static bool TryRefresh(GameWindowInfo previous, out GameWindowInfo current)
         {
             current = null;
@@ -86,8 +89,7 @@ namespace GI_Subtitles.Core.Screen
                 GetWindowThreadProcessId(handle, out uint pid);
                 if (!pids.Contains(pid) || !IsWindowVisible(handle)) return true;
                 // This executable is shared by other Unreal games.
-                if (GetProcessName(pid).Equals("Client-Win64-Shipping", StringComparison.OrdinalIgnoreCase) &&
-                    !ContainsAnyNormalized(GetWindowTitle(handle), TitleAliases[game])) return true;
+                if (!MatchesCaptureIdentity(game, GetProcessName(pid), GetWindowTitle(handle))) return true;
                 if (IsIconic(handle)) { minimized = true; return true; }
                 if (!TryGetClientBounds(handle, out Rectangle bounds) || bounds.Width < 320 || bounds.Height < 240)
                     return true;
@@ -134,7 +136,10 @@ namespace GI_Subtitles.Core.Screen
                 { "BH3", new[] { "Honkai Impact 3rd", "崩坏3", "崩壊3rd" } }
             };
 
-        public static bool TryFind(string game, out GameWindowInfo window)
+        public static bool TryFind(string game, out GameWindowInfo window) =>
+            TryFind(game, out window, false);
+
+        internal static bool TryFind(string game, out GameWindowInfo window, bool requireCaptureIdentity, IntPtr? requiredWindow = null)
         {
             window = null;
             if (string.IsNullOrWhiteSpace(game))
@@ -162,7 +167,8 @@ namespace GI_Subtitles.Core.Screen
 
             EnumWindows((handle, state) =>
             {
-                if (handle == IntPtr.Zero || !IsWindowVisible(handle) || IsIconic(handle))
+                if (handle == IntPtr.Zero || (requiredWindow.HasValue && handle != requiredWindow.Value) ||
+                    !IsWindowVisible(handle) || IsIconic(handle))
                 {
                     return true;
                 }
@@ -182,7 +188,7 @@ namespace GI_Subtitles.Core.Screen
 
                 bool processMatches = ContainsIgnoreCase(processAliases, processName);
                 bool titleMatches = ContainsAnyNormalized(title, titleAliases);
-                if (!processMatches && !titleMatches)
+                if (requireCaptureIdentity ? !MatchesCaptureIdentity(game, processName, title) : !processMatches && !titleMatches)
                 {
                     return true;
                 }

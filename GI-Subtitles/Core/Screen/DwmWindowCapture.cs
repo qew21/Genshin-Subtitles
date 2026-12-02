@@ -2,6 +2,8 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using SharpDX.Direct3D11;
 using SharpDX.DXGI;
 using Device = SharpDX.Direct3D11.Device;
@@ -20,25 +22,26 @@ namespace GI_Subtitles.Core.Screen
         private Texture2D _staging;
         private long _adapterLuid;
         private bool _disposed;
+        private int _resetRequested;
         private volatile string _lastError;
         public string LastError => _lastError;
 
-        public Rectangle GetClientBounds(string game)
+        public Rectangle GetClientBounds(string game, IntPtr? requiredWindow = null)
         {
             lock (_sync)
             {
-                try { EnsureWindow(game); return _window.ClientBounds; }
+                try { EnsureWindow(game, requiredWindow); return _window.ClientBounds; }
                 catch (Exception ex) { _lastError = ex.Message; throw; }
             }
         }
 
-        public Bitmap Capture(string game, Rectangle requested, int maxSide = 0)
+        public Bitmap Capture(string game, Rectangle requested, int maxSide = 0, IntPtr? requiredWindow = null)
         {
             lock (_sync)
             {
                 try
                 {
-                    EnsureWindow(game);
+                    EnsureWindow(game, requiredWindow);
                     if (requested.Width <= 0 || requested.Height <= 0 || maxSide < 0)
                         throw new ArgumentOutOfRangeException(nameof(requested));
                     if (!DwmGetDxSharedSurface(_window.Handle, out IntPtr shared, out long luid, out _, out _, out _) || shared == IntPtr.Zero)
@@ -105,11 +108,14 @@ namespace GI_Subtitles.Core.Screen
             }
         }
 
-        private void EnsureWindow(string game)
+        private void EnsureWindow(string game, IntPtr? requiredWindow)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(DwmWindowCapture));
+            ApplyPendingReset();
+            if (requiredWindow.HasValue && !GameWindowLocator.IsForegroundGameWindow(requiredWindow.Value))
+                throw new InvalidOperationException("自动识别确认的游戏窗口已离开前台，请切回游戏。");
             bool valid = false;
-            if (_window != null && game == _game)
+            if (_window != null && game == _game && (!requiredWindow.HasValue || _window.Handle == requiredWindow.Value))
             {
                 GetWindowThreadProcessId(_window.Handle, out uint pid);
                 if (pid == _pid && GameWindowLocator.TryRefresh(_window, out GameWindowInfo updated))
@@ -117,7 +123,7 @@ namespace GI_Subtitles.Core.Screen
             }
             if (valid) return;
             ReleaseDevice(); _window = null;
-            if (!GameWindowLocator.TryFind(game, out _window) || !GameWindowLocator.IsKnownGameProcess(game, _window.ProcessName))
+            if (!GameWindowLocator.TryFind(game, out _window, true, requiredWindow))
                 throw new InvalidOperationException("找不到可采集的游戏窗口（" + game + "），请先打开游戏并取消最小化。");
             _game = game;
             GetWindowThreadProcessId(_window.Handle, out _pid);
@@ -201,8 +207,43 @@ namespace GI_Subtitles.Core.Screen
         }
 
         private void ReleaseDevice() { _staging?.Dispose(); _staging = null; _context?.Dispose(); _context = null; _device?.Dispose(); _device = null; }
-        public void Reset() { lock (_sync) { ReleaseDevice(); _window = null; _lastError = null; } }
-        public void Dispose() { lock (_sync) { Reset(); _disposed = true; } }
+        internal void RequestReset()
+        {
+            if (Interlocked.Exchange(ref _resetRequested, 1) != 0) return;
+            _ = Task.Run(() => { lock (_sync) ApplyPendingReset(); });
+        }
+
+        // A new capture may reach the lock before the cleanup task.
+        private void ApplyPendingReset()
+        {
+            if (Interlocked.Exchange(ref _resetRequested, 0) == 0) return;
+            ResetCaptureState();
+        }
+
+        private void ResetCaptureState()
+        {
+            ReleaseDevice();
+            _window = null;
+            _lastError = null;
+        }
+
+        public void Reset()
+        {
+            lock (_sync)
+            {
+                Interlocked.Exchange(ref _resetRequested, 0);
+                ResetCaptureState();
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_sync)
+            {
+                _disposed = true;
+                ResetCaptureState();
+            }
+        }
         [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }
         [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool DwmGetDxSharedSurface(IntPtr window, out IntPtr surface, out long luid, out long format, out long flags, out long updateId);

@@ -10,6 +10,15 @@ namespace GI_Test
     public class TestDwmWindowCapture
     {
         [TestMethod]
+        public void SharedExecutable_RequiresMatchingGameTitle()
+        {
+            Assert.IsFalse(GameWindowLocator.MatchesCaptureIdentity("Wuthering", "Client-Win64-Shipping", "Other Game"));
+            Assert.IsTrue(GameWindowLocator.MatchesCaptureIdentity("Wuthering", "Client-Win64-Shipping", "Wuthering Waves"));
+            Assert.IsTrue(GameWindowLocator.MatchesCaptureIdentity("Genshin", "YuanShen", ""));
+            Assert.IsFalse(GameWindowLocator.MatchesCaptureIdentity("Genshin", "browser", "Genshin Impact"));
+        }
+
+        [TestMethod]
         [DataRow(0, 20, 20)]
         [DataRow(1, 28, 58)]
         [DataRow(2, 20, 50)]
