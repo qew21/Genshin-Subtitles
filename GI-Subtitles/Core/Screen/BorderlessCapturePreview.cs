@@ -109,6 +109,11 @@ namespace GI_Subtitles.Core.Screen
             _window = IntPtr.Zero;
         }
 
+        internal void ResetCapture()
+        {
+            lock (_sync) ResetSource();
+        }
+
         public void Dispose()
         {
             lock (_sync)

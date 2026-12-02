@@ -4206,7 +4206,7 @@ namespace GI_Subtitles.Views
             try
             {
 #if !BORDERLESS_CAPTURE_PREVIEW
-                if (pairIndex.HasValue && frameToProcess != null && !frameToProcess.Empty())
+                if (_useLegacyScreenCapture && pairIndex.HasValue && frameToProcess != null && !frameToProcess.Empty())
                 {
                     var crop = GetSubtitleEdgeCrop(pairIndex.Value, frameToProcess.Width, frameToProcess.Height,
                         out captureKey, out overlappingDisplay);
@@ -5054,6 +5054,13 @@ namespace GI_Subtitles.Views
         private bool TryGetFirstValidCaptureScreen(
             out System.Drawing.Rectangle screen)
         {
+#if !BORDERLESS_CAPTURE_PREVIEW
+            if (!_useLegacyScreenCapture && _overlaySession.HasValidCapture)
+            {
+                screen = _dwmCapture.GetClientBounds(_overlaySession.AppliedGame);
+                return true;
+            }
+#endif
             screen = System.Drawing.Rectangle.Empty;
             IReadOnlyList<RegionPair> pairs = _overlaySession.Pairs;
             int engineCount = Math.Min(LiveOverlaySession.EnginePairCap, pairs.Count);
@@ -5645,7 +5652,27 @@ namespace GI_Subtitles.Views
         }
 #endif
 
-        private Bitmap CaptureRectangle(System.Drawing.Rectangle bounds)
+        private readonly GI_Subtitles.Core.Screen.DwmWindowCapture _dwmCapture = new GI_Subtitles.Core.Screen.DwmWindowCapture();
+        private string _lastDwmCaptureFailure;
+        private volatile bool _useLegacyScreenCapture = Config.Get("UseLegacyScreenCapture", false);
+        public bool UseLegacyScreenCapture => _useLegacyScreenCapture;
+
+        public void SetLegacyScreenCapture(bool enabled)
+        {
+            if (enabled == _useLegacyScreenCapture) return;
+            bool resume = _overlaySession.RecognitionRunning;
+            SetRecognitionRunning(false);
+            // Invalidate any work started while recognition was stopped as well.
+            ++_recognitionEpoch;
+            _useLegacyScreenCapture = enabled;
+            Config.Set("UseLegacyScreenCapture", enabled);
+            _lastDwmCaptureFailure = null;
+            DisposePairBuffers();
+            Logger.Log.Info("Capture backend selected: " + (enabled ? "gdi-desktop" : "dwm-shared-surface"));
+            if (resume) SetRecognitionRunning(true);
+        }
+
+        private Bitmap CaptureLegacyRectangle(System.Drawing.Rectangle bounds)
         {
             if (bounds.Width <= 0 || bounds.Height <= 0)
             {
@@ -5677,23 +5704,23 @@ namespace GI_Subtitles.Views
                 bounds.Width,
                 bounds.Height,
                 System.Drawing.Imaging.PixelFormat.Format24bppRgb);
-            using (Graphics graphics = Graphics.FromImage(bitmap))
+            try
             {
-                graphics.CopyFromScreen(
-                    bounds.Left,
-                    bounds.Top,
-                    0,
-                    0,
-                    bounds.Size,
-                    CopyPixelOperation.SourceCopy);
+                using (Graphics graphics = Graphics.FromImage(bitmap))
+                    graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
+                return bitmap;
             }
-            return bitmap;
+            catch
+            {
+                bitmap.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
         /// Captures and downsamples an analysis region from the desktop.
         /// </summary>
-        private Bitmap CaptureRectangleScaled(
+        private Bitmap CaptureLegacyRectangleScaled(
             System.Drawing.Rectangle bounds,
             int maxSide)
         {
@@ -5705,14 +5732,14 @@ namespace GI_Subtitles.Views
             int longSide = Math.Max(bounds.Width, bounds.Height);
             if (longSide <= maxSide)
             {
-                return CaptureRectangle(bounds);
+                return CaptureLegacyRectangle(bounds);
             }
 
             double scale = maxSide / (double)longSide;
             int targetWidth = Math.Max(1, (int)Math.Round(bounds.Width * scale));
             int targetHeight = Math.Max(1, (int)Math.Round(bounds.Height * scale));
 #if BORDERLESS_CAPTURE_PREVIEW
-            using (Bitmap crop = CaptureRectangle(bounds))
+            using (Bitmap crop = CaptureLegacyRectangle(bounds))
             {
                 return new Bitmap(crop, targetWidth, targetHeight);
             }
@@ -5786,8 +5813,30 @@ namespace GI_Subtitles.Views
             }
 
             bitmap.Dispose();
-            Logger.Log.Warn($"Scaled screen capture failed; falling back to CopyFromScreen: {captureFailure.Message}");
-            return CaptureRectangle(bounds);
+            throw new InvalidOperationException("Legacy scaled screen capture failed.", captureFailure);
+#endif
+        }
+
+        private Bitmap CaptureRectangle(System.Drawing.Rectangle bounds)
+        {
+#if BORDERLESS_CAPTURE_PREVIEW
+            return _borderlessCapture.Capture(_overlaySession.AppliedGame, bounds);
+#else
+            return _useLegacyScreenCapture ? CaptureLegacyRectangle(bounds) : _dwmCapture.Capture(_overlaySession.AppliedGame, bounds);
+#endif
+        }
+
+        private Bitmap CaptureRectangleScaled(System.Drawing.Rectangle bounds, int maxSide)
+        {
+            if (maxSide <= 0) throw new ArgumentOutOfRangeException(nameof(maxSide));
+#if BORDERLESS_CAPTURE_PREVIEW
+            using (Bitmap crop = CaptureRectangle(bounds))
+            {
+                double scale = Math.Min(1, maxSide / (double)Math.Max(bounds.Width, bounds.Height));
+                return new Bitmap(crop, Math.Max(1, (int)Math.Round(bounds.Width * scale)), Math.Max(1, (int)Math.Round(bounds.Height * scale)));
+            }
+#else
+            return _useLegacyScreenCapture ? CaptureLegacyRectangleScaled(bounds, maxSide) : _dwmCapture.Capture(_overlaySession.AppliedGame, bounds, maxSide);
 #endif
         }
 

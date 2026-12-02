@@ -8,6 +8,7 @@
   "Server": "https://mp3.2langs.com/download",
   "Token": "ENGI",
   "AutoStart": false,
+  "UseLegacyScreenCapture": false,
   "PlayVoice": false,
   "DebugSamplingOverlayEnabled": true,
   "Debug": false,
