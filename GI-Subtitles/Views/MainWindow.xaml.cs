@@ -2341,7 +2341,7 @@ namespace GI_Subtitles.Views
                 }
                 else
                 {
-                    ApplyExtraPairOverlay(_extraPairBodies[i - 1], bodies[i]);
+                    ApplyExtraPairOverlay(_extraPairBodies[i - 1], bodies[i], i);
                 }
             }
 
@@ -2577,6 +2577,7 @@ namespace GI_Subtitles.Views
             SubtitleText.MaxHeight = height;
             SubtitleText.Text = body.Content;
             SubtitleText.FontSize = fontSize;
+            FitLiveSubtitle(SubtitleText, "pair-0", body.Visible, 1);
             SubtitleText.Visibility = subtitleVisibility;
             System.Windows.Controls.Panel.SetZIndex(SubtitleText, body.RecognitionOrder);
 
@@ -2677,6 +2678,7 @@ namespace GI_Subtitles.Views
                 ? body.Content
                 : body.Header + Environment.NewLine + body.Content;
             DarkScreenText.Visibility = Visibility.Visible;
+            FitLiveSubtitle(DarkScreenText, "dark", true);
             System.Windows.Controls.Panel.SetZIndex(DarkScreenText, body.RecognitionOrder);
         }
 
@@ -2705,11 +2707,13 @@ namespace GI_Subtitles.Views
                 DialogueChoiceText.Height = echo.Display.Height / displayScale;
                 DialogueChoiceText.MaxHeight = echo.Display.Height / displayScale;
                 DialogueChoiceText.FontSize = Config.Get<int>("Size");
+                FitLiveSubtitle(DialogueChoiceText, "choice", true);
                 return;
             }
 
             DialogueChoiceText.ClearValue(FrameworkElement.HeightProperty);
             DialogueChoiceText.ClearValue(FrameworkElement.MaxHeightProperty);
+            DialogueChoiceText.FontSize = Config.Get("Size", 20);
 
             Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -2746,7 +2750,7 @@ namespace GI_Subtitles.Views
             }), DispatcherPriority.Loaded);
         }
 
-        private void ApplyExtraPairOverlay(System.Windows.Controls.TextBlock block, PairSubtitleBody body)
+        private void ApplyExtraPairOverlay(System.Windows.Controls.TextBlock block, PairSubtitleBody body, int pairIndex)
         {
             if (!body.Visible || !body.Display.IsValid)
             {
@@ -2766,6 +2770,7 @@ namespace GI_Subtitles.Views
             block.Height = body.Display.Height / displayScale;
             block.FontSize = fontSize;
             block.Text = text;
+            FitLiveSubtitle(block, "pair-" + pairIndex, true, pairIndex + 1);
             block.Visibility = Visibility.Visible;
             System.Windows.Controls.Panel.SetZIndex(block, body.RecognitionOrder);
         }
