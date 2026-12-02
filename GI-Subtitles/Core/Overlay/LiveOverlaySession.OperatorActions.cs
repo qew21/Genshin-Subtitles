@@ -50,12 +50,50 @@ namespace GI_Subtitles.Core.Overlay
             WriteOperatorAction(OperatorJob.StartRecognition, null, HintResourceRecognitionRunning);
         }
 
-        public void StopRecognition()
+        public void StopRecognition(bool clearDisplay = false)
         {
             Tick();
             RecognitionRunning = false;
-            InvalidateAutoRegionOcr();
+            InvalidateRecognitionWork(clearDisplay);
             WriteOperatorAction(OperatorJob.StopRecognition, null, HintResourceRecognitionStopped);
+        }
+
+        // Keep the busy slot owned until its worker completes, but invalidate its result.
+        // Releasing it here could let an old completion consume a new worker's slot.
+        private void InvalidateRecognitionWork(bool clearDisplay)
+        {
+            _ocrQueue.Clear();
+            InvalidateAutoRegionOcr();
+            for (int i = 0; i < _pairs.Count; i++)
+            {
+                _pairGenerations[i]++;
+                if (clearDisplay) ClearPairSubtitleBody(i);
+            }
+            _darkScreenGeneration++;
+            _dialogueOptionsGeneration++;
+            if (clearDisplay)
+            {
+                ClearDarkScreen();
+                ClearDialogueOptionsRecognition();
+                ClearEcho();
+            }
+            _pendingVoicePlay = null;
+            _lastOcrTime = DateTime.MinValue;
+        }
+
+        public void NoteAutoRecognitionState(string resourceKey)
+        {
+            WriteOperatorAction(OperatorJob.AutoRecognition, null, resourceKey);
+        }
+
+        public void NoteSubtitleOverflow(int? ordinal)
+        {
+            WriteOperatorAction(OperatorJob.SubtitleLayout, ordinal, "SubtitleLayout_Overflow");
+        }
+
+        public void NoteDwmCaptureFailure(string reason)
+        {
+            WriteOperatorAction(OperatorJob.Capture, null, "DwmCapture_Failed", reason);
         }
 
         public void HideSubtitles()

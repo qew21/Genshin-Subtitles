@@ -150,43 +150,12 @@ namespace GI_Subtitles
                 CultureInfo.DefaultThreadCurrentCulture = culture;
                 CultureInfo.DefaultThreadCurrentUICulture = culture;
 
-                // Remove the default resource dictionary from App.xaml if it exists
-                var defaultRd = this.Resources.MergedDictionaries
-                    .FirstOrDefault(d => d.Source != null && d.Source.OriginalString.Contains("Strings.zh-CN.xaml"));
-                if (defaultRd != null)
-                {
-                    this.Resources.MergedDictionaries.Remove(defaultRd);
-                }
-
-                // Load the language resource dictionary
-                var rd = new ResourceDictionary();
-                switch (uiLang)
-                {
-                    case "en-US":
-                        rd.Source = new Uri("pack://application:,,,/Resources/Strings.en-US.xaml", UriKind.Absolute);
-                        break;
-                    case "ja-JP":
-                        rd.Source = new Uri("pack://application:,,,/Resources/Strings.ja-JP.xaml", UriKind.Absolute);
-                        break;
-                    default:
-                        rd.Source = new Uri("pack://application:,,,/Resources/Strings.zh-CN.xaml", UriKind.Absolute);
-                        break;
-                }
-                this.Resources.MergedDictionaries.Add(rd);
+                GI_Subtitles.Core.UI.UiLanguageResources.Replace(this.Resources, uiLang);
             }
             catch (Exception ex)
             {
-                Logger.Log.Error($"Failed to load UI language resources: {ex.Message}");
-                try
-                {
-                    var rd = new ResourceDictionary();
-                    rd.Source = new Uri("pack://application:,,,/Resources/Strings.zh-CN.xaml", UriKind.Absolute);
-                    this.Resources.MergedDictionaries.Add(rd);
-                }
-                catch
-                {
-                    Logger.Log.Error($"Failed to load fallback UI language resources: {ex.Message}");
-                }
+                Logger.Log.Error("Failed to load UI language resources.", ex);
+                throw new InvalidOperationException("UI language resources could not be loaded. Rebuild or reinstall the complete application; see the inner exception for the missing resource.", ex);
             }
         }
     }

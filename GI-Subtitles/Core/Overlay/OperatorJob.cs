@@ -15,7 +15,9 @@ namespace GI_Subtitles.Core.Overlay
         Match,
         Voice,
         LanguagePackLoad,
-        LanguagePackDownload
+        LanguagePackDownload,
+        AutoRecognition,
+        SubtitleLayout
     }
 
     public enum ActivityLogScope

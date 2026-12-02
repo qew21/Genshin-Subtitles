@@ -97,7 +97,7 @@ namespace GI_Subtitles.Views
         private SubtitleIdleTimeoutSettingsView _subtitleIdleTimeoutView;
         private bool _subtitleIdleTimeoutBinding;
         private bool _syncingLayoutUi;
-        private bool _subtitleStyleInitializing;
+        private bool _subtitleStyleInitializing = true;
         private TextSearchWindow _textSearchWindow;
 
         public RegionPairSettings PairSettings
@@ -130,6 +130,30 @@ namespace GI_Subtitles.Views
         private ObservableCollection<HotkeyViewModel> _hotkeys;
         private bool REAL_CLOSE = false;
         public OptimizedMatcher Matcher;
+        private string _readyMatchGame, _readyMatchInput, _readyMatchOutput, _readyMatchOutput2;
+        public bool IsLiveMatchDataReady => Matcher != null && contentDict.Count > 0 && !IsDataIncomplete &&
+            _readyMatchGame == Game && _readyMatchGame == _overlaySession.AppliedGame && _readyMatchInput == InputLanguage &&
+            _readyMatchOutput == OutputLanguage && _readyMatchOutput2 == OutputLanguage2;
+
+        public void SetAutoRecognitionStatus(string key)
+        {
+            AutoRecognitionStatus.SetResourceReference(System.Windows.Controls.TextBlock.TextProperty, key);
+        }
+
+        private bool _captureBackendInitialized;
+
+        private void CaptureBackendSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_captureBackendInitialized || CaptureBackendSelector.SelectedIndex < 0) return;
+            _mainWindow.SetLegacyScreenCapture(CaptureBackendSelector.SelectedIndex == 1);
+        }
+
+        private void AutoRecognizeGameCheckBox_Changed(object sender, RoutedEventArgs e)
+        {
+            Config.Set("AutoRecognizeGame", AutoRecognizeGameCheckBox.IsChecked == true);
+            _mainWindow?.AutoRecognitionSettingChanged();
+        }
+
         // Used to suppress initial UILangSelector SelectionChanged events triggered by XAML default selection
         private bool _uiLangInitialized = false;
 
@@ -294,8 +318,12 @@ namespace GI_Subtitles.Views
             RegionPairCards.ItemsSource = _pairCards;
             RefreshPairPage();
 
+            CaptureBackendSelector.SelectedIndex = _mainWindow.UseLegacyScreenCapture ? 1 : 0;
+            _captureBackendInitialized = true;
+
             // Boolean flags
             AutoStartCheckBox.IsChecked = Config.Get("AutoStart", false);
+            AutoRecognizeGameCheckBox.IsChecked = Config.Get("AutoRecognizeGame", false);
             PlayVoiceCheckBox.IsChecked = Config.Get("PlayVoice", true);
             SubtitleBackgroundCheckBox.IsChecked = Config.Get("SubtitleBackgroundEnabled", false);
             SubtitleOutlineCheckBox.IsChecked = Config.Get("SubtitleOutlineEnabled", true);
@@ -317,13 +345,14 @@ namespace GI_Subtitles.Views
                 ? new System.Windows.Media.Effects.DropShadowEffect
                 {
                     Color = Colors.Black,
-                    Opacity = 0.9,
-                    BlurRadius = 2,
+                    Opacity = 0.85,
+                    BlurRadius = 3,
                     ShadowDepth = 1
                 }
                 : null;
             UpdateSubtitleStylePreviewBackground();
             _subtitleStyleInitializing = false;
+            RefreshSubtitlePreviewRegions();
             LogDenoiseCheckBox.IsChecked = Config.Get("LogDenoise", true);
             DebugSamplingOverlayCheckBox.IsChecked = _mainWindow.DebugSamplingOverlayEnabled;
             BindOcrIntervalSettings();
@@ -517,6 +546,7 @@ namespace GI_Subtitles.Views
 
         public void RefreshPairPage()
         {
+            RefreshSubtitlePreviewRegions();
             if (RegionPairCards == null)
             {
                 return;
@@ -818,28 +848,14 @@ namespace GI_Subtitles.Views
             }
             catch { /* Ignore invalid culture */ }
 
-            // First remove the old language resources
-            var oldLangs = System.Windows.Application.Current.Resources.MergedDictionaries
-                .Where(d => d.Source != null && d.Source.OriginalString.Contains("Resources/Strings"))
-                .ToList();
-            foreach (var d in oldLangs)
-                System.Windows.Application.Current.Resources.MergedDictionaries.Remove(d);
-
-            // Merge the new language resources
-            var rd = new ResourceDictionary();
-            switch (cultureTag)
+            bool wasInitializing = _subtitleStyleInitializing;
+            _subtitleStyleInitializing = true;
+            try
             {
-                case "en-US":
-                    rd.Source = new Uri("pack://application:,,,/Resources/Strings.en-US.xaml", UriKind.Absolute);
-                    break;
-                case "ja-JP":
-                    rd.Source = new Uri("pack://application:,,,/Resources/Strings.ja-JP.xaml", UriKind.Absolute);
-                    break;
-                default:
-                    rd.Source = new Uri("pack://application:,,,/Resources/Strings.zh-CN.xaml", UriKind.Absolute);
-                    break;
+                GI_Subtitles.Core.UI.UiLanguageResources.Replace(System.Windows.Application.Current.Resources, cultureTag);
             }
-            System.Windows.Application.Current.Resources.MergedDictionaries.Add(rd);
+            finally { _subtitleStyleInitializing = wasInitializing; }
+            if (!wasInitializing) RefreshSubtitlePreviewRegions();
 
             // Force refresh the bindings on the window
             this.InvalidateVisual();
@@ -1435,6 +1451,7 @@ namespace GI_Subtitles.Views
                 await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
                 {
                     Status.Content = "Data loading......";
+                    _readyMatchGame = null;
                     Logger.Log.Debug(Status.Content);
                 });
 
@@ -1489,6 +1506,10 @@ namespace GI_Subtitles.Views
                         {
                             contentDict = loaded.Content;
                             Matcher = loaded.Matcher;
+                            _readyMatchGame = game;
+                            _readyMatchInput = inputLanguage;
+                            _readyMatchOutput = outputLanguage;
+                            _readyMatchOutput2 = outputLanguage2;
                             if (Config.Get<bool>("Debug", false))
                             {
                                 Logger.Log.Info(
@@ -3060,9 +3081,10 @@ namespace GI_Subtitles.Views
                 color = Colors.Black;
             }
             byte alpha = (byte)Math.Round(255 * Math.Max(0, Math.Min(100, Config.Get("SubtitleBackgroundOpacity", 50))) / 100.0);
-            SubtitleStylePreviewBorder.Background = SubtitleBackgroundCheckBox.IsChecked == true
+            SubtitleStylePreview.Background = SubtitleBackgroundCheckBox.IsChecked == true
                 ? new SolidColorBrush(System.Windows.Media.Color.FromArgb(alpha, color.R, color.G, color.B))
-                : new SolidColorBrush(System.Windows.Media.Color.FromRgb(48, 52, 58));
+                : System.Windows.Media.Brushes.Transparent;
+            UpdateSubtitleLayoutPreview();
         }
 
         private void SubtitleBackgroundColorComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -3103,6 +3125,7 @@ namespace GI_Subtitles.Views
             Config.Set("Font", font.Source);
             App.ApplySubtitleFont(font.Source);
             SubtitleStylePreview.FontFamily = font;
+            UpdateSubtitleLayoutPreview();
         }
 
         private void SubtitleSizeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -3117,6 +3140,7 @@ namespace GI_Subtitles.Views
             SubtitleStylePreview.FontSize = size;
             Config.Set("Size", size);
             _mainWindow.ApplySubtitleSize(size);
+            UpdateSubtitleLayoutPreview();
         }
 
         private void SubtitleOutlineCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -3133,8 +3157,8 @@ namespace GI_Subtitles.Views
                 ? new System.Windows.Media.Effects.DropShadowEffect
                 {
                     Color = Colors.Black,
-                    Opacity = 0.9,
-                    BlurRadius = 2,
+                    Opacity = 0.85,
+                    BlurRadius = 3,
                     ShadowDepth = 1
                 }
                 : null;
@@ -3215,6 +3239,7 @@ namespace GI_Subtitles.Views
 
         public void RefreshExtraPathDisplayRows()
         {
+            RefreshSubtitlePreviewRegions();
             bool darkScanOn = RecognizeDarkScreenSubtitlesCheckBox != null
                 && RecognizeDarkScreenSubtitlesCheckBox.IsChecked == true;
             if (DarkScreenDisplayRow != null)
