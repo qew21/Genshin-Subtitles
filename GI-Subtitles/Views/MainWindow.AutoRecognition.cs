@@ -135,11 +135,7 @@ namespace GI_Subtitles.Views
                 _forceRefreshPending = false;
                 StopAudio();
                 DisposePairBuffers();
-                DisposeDarkScreenHold();
-                DisposeDialogueOptionHold();
-                ResetDarkScreenCandidate();
-                _lastDialogueOptionHash = null;
-                _lastDialogueOptions.Clear();
+                ResetExtraPathSamplingState();
 #if BORDERLESS_CAPTURE_PREVIEW
                 _borderlessCapture.RequestReset();
 #else

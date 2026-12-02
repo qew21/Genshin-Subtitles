@@ -1902,6 +1902,11 @@ namespace GI_Subtitles.Views
             }
             finally
             {
+                // OCR_TIMER still owns the sampling lane here. The worker has finished,
+                // so remove its extra-path side effects before another batch can start.
+                if (recognitionEpoch != _recognitionEpoch || !_overlaySession.RecognitionRunning ||
+                    !string.Equals(sampledGame, _overlaySession.AppliedGame, StringComparison.Ordinal))
+                    ResetExtraPathSamplingState();
                 double applyMs = applyStopwatch?.Elapsed.TotalMilliseconds ?? 0;
 #if !BORDERLESS_CAPTURE_PREVIEW
                 string captureError = _useLegacyScreenCapture ? null : _dwmCapture.LastError;
@@ -5401,6 +5406,22 @@ namespace GI_Subtitles.Views
         }
 
         private void DisposeDarkScreenHold()
+        private void ResetExtraPathSamplingState()
+        {
+            lock (_extraPathSync)
+            {
+                DisposeDarkScreenHold();
+                DisposeDialogueOptionHold();
+                ResetDarkScreenCandidate();
+                _lastDarkScreenScanTime = DateTime.MinValue;
+                _lastDialogueOptionScanTime = DateTime.MinValue;
+                _lastDialogueOptionHash = null;
+                _lastDialogueOptions.Clear();
+                _dialogueOptionMissCount = 0;
+                _darkScreenSampleId = _dialogueOptionSampleId = 0;
+            }
+        }
+
         {
             lock (_extraPathSync)
             {
