@@ -318,6 +318,7 @@ namespace GI_Subtitles.Views
         private string _lastDarkScreenCandidateHash;
         private string _lastDarkScreenOcrHash;
         private int _darkScreenStableFrames;
+        private long _darkScreenSampleId, _dialogueOptionSampleId;
         private Bitmap _darkScreenBitmap;
         private Mat _darkScreenMat;
         private string _darkScreenPendingHash;
@@ -435,6 +436,12 @@ namespace GI_Subtitles.Views
 
         private sealed class SamplingBatchResult
         {
+            public long SampleId { get; set; }
+            public int CaptureFailures { get; set; }
+            public int PhysicalCaptures { get; set; }
+            public int ReusedCaptures { get; set; }
+            public long CapturedPixels { get; set; }
+            public double PhysicalCaptureMs { get; set; }
             public ExtraPathSample Extra { get; set; }
             public List<PairSamplingResult> Pairs { get; set; } = new List<PairSamplingResult>();
             public List<string> PairCaptureTimings { get; set; } = new List<string>();
@@ -1460,9 +1467,9 @@ namespace GI_Subtitles.Views
 
             if (_isOcrRunning)
             {
+                Interlocked.Increment(ref _samplingTicksSkippedOcrBusy);
                 if (ShouldCollectSamplingDiagnostics)
                 {
-                    Interlocked.Increment(ref _samplingTicksSkippedOcrBusy);
                     AddDebugSamplingOverlayEntry(GetDebugSamplingText("Debug_OcrBusy"));
                 }
                 return;
@@ -1470,17 +1477,15 @@ namespace GI_Subtitles.Views
 
             if (Interlocked.CompareExchange(ref OCR_TIMER, 1, 0) != 0)
             {
+                Interlocked.Increment(ref _samplingTicksSkippedSamplerBusy);
                 if (ShouldCollectSamplingDiagnostics)
                 {
-                    Interlocked.Increment(ref _samplingTicksSkippedSamplerBusy);
                     AddDebugSamplingOverlayEntry(GetDebugSamplingText("Debug_SamplingBusy"));
                 }
                 return;
             }
 
-            long diagnosticId = ShouldCollectSamplingDiagnostics
-                ? Interlocked.Increment(ref _samplingDiagnosticSequence)
-                : 0;
+            long diagnosticId = Interlocked.Increment(ref _samplingDiagnosticSequence);
             long sampleStartedTimestamp = Stopwatch.GetTimestamp();
             DateTime sampleStartedUtc = DateTime.UtcNow;
             long previousSampleStartedTicks = _lastSamplingStartedUtc == DateTime.MinValue
@@ -1636,17 +1641,20 @@ namespace GI_Subtitles.Views
             long diagnosticId,
             bool hasVisibleSubtitle)
         {
+            using var frames = new GI_Subtitles.Core.Screen.FrameCaptureBatch(CaptureRectangle, CaptureRectangleScaled,
+                requests.Select(r => new System.Drawing.Rectangle(r.Capture.X, r.Capture.Y, r.Capture.Width, r.Capture.Height)));
             Stopwatch workerStopwatch = Stopwatch.StartNew();
             long workerStartedTimestamp = Stopwatch.GetTimestamp();
             var result = new SamplingBatchResult
             {
+                SampleId = diagnosticId,
                 QueueMs = (workerStartedTimestamp - taskQueuedTimestamp) * 1000.0 / Stopwatch.Frequency
             };
 
-            Stopwatch extraStopwatch = debug ? Stopwatch.StartNew() : null;
+            Stopwatch extraStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
             try
             {
-                result.Extra = CollectExtraPathSample(result, diagnosticId, hasVisibleSubtitle);
+                result.Extra = CollectExtraPathSample(result, diagnosticId, hasVisibleSubtitle, frames, requests);
             }
             catch (Exception ex)
             {
@@ -1663,8 +1671,8 @@ namespace GI_Subtitles.Views
                 Mat binary = null;
                 try
                 {
-                    Stopwatch stageStopwatch = debug ? Stopwatch.StartNew() : null;
-                    bitmap = CaptureRect(request.Capture);
+                    Stopwatch stageStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
+                    bitmap = frames.Capture(new System.Drawing.Rectangle(request.Capture.X, request.Capture.Y, request.Capture.Width, request.Capture.Height));
                     double pairCaptureMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                     result.CaptureMs += pairCaptureMs;
                     if (request.IsPrimary)
@@ -1691,16 +1699,16 @@ namespace GI_Subtitles.Views
                         continue;
                     }
 
-                    stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                    stageStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                     frame = bitmap.ToMat();
                     result.BitmapToMatMs += stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
 
-                    stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                    stageStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                     binary = PreprocessToBinary(frame);
                     bool empty = binary == null || binary.Empty() || Cv2.CountNonZero(binary) == 0;
                     result.PreprocessMs += stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
 
-                    stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                    stageStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                     bool stable = IsStableVsPrevious(
                         binary,
                         request.PreviousBinary,
@@ -1788,6 +1796,11 @@ namespace GI_Subtitles.Views
             }
 
             result.WorkerMs = workerStopwatch.Elapsed.TotalMilliseconds;
+            result.PhysicalCaptures = frames.PhysicalCaptures;
+            result.CaptureFailures = frames.CaptureFailures;
+            result.ReusedCaptures = frames.ReusedRequests;
+            result.CapturedPixels = frames.CapturedPixels;
+            result.PhysicalCaptureMs = frames.CaptureMs;
             return result;
         }
 
@@ -1801,11 +1814,12 @@ namespace GI_Subtitles.Views
             long sampleIntervalMs,
             SamplingSetupTiming setupTiming,
             long sampleStartedTimestamp,
-            long workerCompletedTimestamp)
+            long workerCompletedTimestamp,
+            int recognitionEpoch)
         {
             long callbackStartedTimestamp = Stopwatch.GetTimestamp();
             double uiWaitMs = (callbackStartedTimestamp - workerCompletedTimestamp) * 1000.0 / Stopwatch.Frequency;
-            Stopwatch applyStopwatch = debug ? Stopwatch.StartNew() : null;
+            Stopwatch applyStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
             try
             {
                 if (failure != null)
@@ -1888,6 +1902,29 @@ namespace GI_Subtitles.Views
             finally
             {
                 double applyMs = applyStopwatch?.Elapsed.TotalMilliseconds ?? 0;
+#if !BORDERLESS_CAPTURE_PREVIEW
+                string captureError = _useLegacyScreenCapture ? null : _dwmCapture.LastError;
+                if (captureError != null && captureError != _lastDwmCaptureFailure)
+                    _overlaySession.NoteDwmCaptureFailure(captureError);
+                _lastDwmCaptureFailure = captureError;
+#endif
+                if (diagnosticId != 0)
+                {
+                    _pipelineDiagnostics.Record(new PipelineDiagnosticRecord
+                    {
+                        Kind = "sampling", Id = diagnosticId, SampleId = diagnosticId, Game = sampledGame, Epoch = recognitionEpoch,
+                        Outcome = failure != null ? "sampling-failed" : recognitionEpoch != _recognitionEpoch || sampledGame != _overlaySession.AppliedGame ? "stale-discarded" : batch?.CaptureFailures > 0 ? "capture-failed" : "sampled",
+                        Source = batch?.ExtraPathState,
+                        TotalMs = (Stopwatch.GetTimestamp() - sampleStartedTimestamp) * 1000.0 / Stopwatch.Frequency,
+                        QueueMs = batch?.QueueMs ?? 0, CaptureMs = batch?.PhysicalCaptureMs ?? 0,
+                        PrepareMs = batch == null ? 0 : Math.Max(0, batch.WorkerMs - batch.PhysicalCaptureMs),
+                        UiWaitMs = uiWaitMs, ApplyMs = applyMs,
+                        Captures = batch?.PhysicalCaptures ?? 0, CaptureFailures = batch?.CaptureFailures ?? 0, ReusedRequests = batch?.ReusedCaptures ?? 0,
+                        CapturedPixels = batch?.CapturedPixels ?? 0,
+                        SkippedMenu = setupTiming.SkippedMenuTicks, SkippedOcrBusy = setupTiming.SkippedOcrBusyTicks,
+                        SkippedSamplerBusy = setupTiming.SkippedSamplerBusyTicks
+                    });
+                }
                 DisposeSamplingBatch(batch);
                 DisposeSamplingRequests(requests);
                 Interlocked.Exchange(ref OCR_TIMER, 0);
@@ -3280,8 +3317,8 @@ namespace GI_Subtitles.Views
                         result.QueueMs = (captureWorkerStartedTimestamp - captureTaskQueuedTimestamp) *
                             1000.0 / Stopwatch.Frequency;
                     }
-                    Stopwatch captureWorkerStopwatch = debug ? Stopwatch.StartNew() : null;
-                    Stopwatch stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                    Stopwatch captureWorkerStopwatch = Stopwatch.StartNew();
+                    Stopwatch stageStopwatch = Stopwatch.StartNew();
                     result.Bitmap = CaptureRectangle(searchBounds);
                     result.CaptureMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                     if (result.Bitmap == null)
@@ -3290,7 +3327,7 @@ namespace GI_Subtitles.Views
                         return result;
                     }
 
-                    stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                    stageStopwatch = Stopwatch.StartNew();
                     result.Frame = result.Bitmap.ToMat();
                     result.BitmapToMatMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                     result.WorkerMs = captureWorkerStopwatch?.Elapsed.TotalMilliseconds ?? 0;
@@ -3416,6 +3453,8 @@ namespace GI_Subtitles.Views
             double captureWorkerMs,
             long pipelineStartedTimestamp)
         {
+            long recordId = Interlocked.Increment(ref _ocrDiagnosticSequence);
+            int recognitionEpoch = _recognitionEpoch;
             string ocrGame = _overlaySession.AppliedGame;
             int broadFallbackMissLimit = _overlaySession.HasValidCapture ? 2 : 6;
             Stopwatch postProcessStopwatch = null;
@@ -3424,8 +3463,8 @@ namespace GI_Subtitles.Views
             {
                 scan = await Task.Run(() =>
                 {
-                    Stopwatch workerStopwatch = debug ? Stopwatch.StartNew() : null;
-                    Stopwatch candidateStopwatch = debug ? Stopwatch.StartNew() : null;
+                    Stopwatch workerStopwatch = recordId != 0 ? Stopwatch.StartNew() : null;
+                    Stopwatch candidateStopwatch = recordId != 0 ? Stopwatch.StartNew() : null;
                     System.Drawing.Rectangle? visualBounds = null;
                     System.Drawing.Rectangle ocrBounds = searchBounds;
                     Mat ocrFrame = frame;
@@ -3497,7 +3536,7 @@ namespace GI_Subtitles.Views
                             Interlocked.Exchange(ref _autoRegionCcMissesSinceBroadScan, 0);
                         }
 
-                        Stopwatch ocrStopwatch = debug ? Stopwatch.StartNew() : null;
+                        Stopwatch ocrStopwatch = recordId != 0 ? Stopwatch.StartNew() : null;
                         OCRResult ocrResult = data.engine.DetectTextFromMat(ocrFrame);
                         return new AutoRegionScanResult
                         {
@@ -3518,7 +3557,7 @@ namespace GI_Subtitles.Views
                         candidateFrame?.Dispose();
                     }
                 });
-                postProcessStopwatch = debug ? Stopwatch.StartNew() : null;
+                postProcessStopwatch = recordId != 0 ? Stopwatch.StartNew() : null;
 
                 if (!string.Equals(ocrGame, _overlaySession.AppliedGame, StringComparison.Ordinal) ||
                     !_overlaySession.IsAutoRegionOcrCurrent(
@@ -3663,6 +3702,13 @@ namespace GI_Subtitles.Views
                         $"postProcessMs={(postProcessStopwatch?.Elapsed.TotalMilliseconds ?? 0):F1}, " +
                         $"totalMs={totalMs:F1}, blocks={ocrBlockCount}");
                 }
+                if (recordId != 0) _pipelineDiagnostics.Record(new PipelineDiagnosticRecord
+                {
+                    Kind = "region-search", Id = recordId, Source = "auto-region", Game = ocrGame, Epoch = recognitionEpoch,
+                    TotalMs = (Stopwatch.GetTimestamp() - pipelineStartedTimestamp) * 1000.0 / Stopwatch.Frequency,
+                    CaptureMs = captureMs, QueueMs = captureQueueMs, PrepareMs = bitmapToMatMs + (scan?.CandidateDetectionMs ?? 0), OcrMs = scan?.OcrMs ?? 0,
+                    Outcome = recognitionEpoch != _recognitionEpoch || ocrGame != _overlaySession.AppliedGame ? "stale-discarded" : scan == null ? "search-failed" : "search-finished"
+                });
                 frame?.Dispose();
                 bitmap?.Dispose();
                 _isOcrRunning = false;
@@ -4008,7 +4054,7 @@ namespace GI_Subtitles.Views
             _darkScreenPendingHash = null;
             _lastDarkScreenOcrHash = hash;
             SetWindowPos(new WindowInteropHelper(this).Handle, -1, 0, 0, 0, 0, 1 | 2);
-            _ = TriggerOcrAsync(frame, bitmap, darkScreenHash: hash);
+            _ = TriggerOcrAsync(frame, bitmap, darkScreenHash: hash, sourceSampleId: _darkScreenSampleId);
         }
 
         private void TryStartDialogueOptionsOcr()
@@ -4150,9 +4196,7 @@ namespace GI_Subtitles.Views
             LRUCache<string, string> imageTextCache = useSubtitleTextFilter
                 ? BitmapDict
                 : RegionBitmapDict;
-            long diagnosticId = ShouldCollectSamplingDiagnostics
-                ? Interlocked.Increment(ref _ocrDiagnosticSequence)
-                : 0;
+            long diagnosticId = Interlocked.Increment(ref _ocrDiagnosticSequence);
             long ocrStartedTimestamp = Stopwatch.GetTimestamp();
             DateTime previousOcrStartedUtc = _lastOcrStartedUtc;
             _lastOcrStartedUtc = DateTime.UtcNow;
@@ -4238,7 +4282,7 @@ namespace GI_Subtitles.Views
                     !_lastCleanSubtitleBounds.ContainsKey(captureKey);
                 await Task.Run(() =>
                 {
-                    Stopwatch workerStopwatch = debug ? Stopwatch.StartNew() : null;
+                    Stopwatch workerStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                     try
                     {
                         if (frameToProcess == null || frameToProcess.Empty())
@@ -4247,7 +4291,7 @@ namespace GI_Subtitles.Views
                             return;
                         }
 
-                        Stopwatch hashStopwatch = debug ? Stopwatch.StartNew() : null;
+                        Stopwatch hashStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                         string bitStr = ImageProcessor.ComputeRobustHash(frameToProcess);
                         hashMs = hashStopwatch?.Elapsed.TotalMilliseconds ?? 0;
 
@@ -4261,7 +4305,7 @@ namespace GI_Subtitles.Views
                         }
                         else
                         {
-                            Stopwatch similarCacheStopwatch = debug ? Stopwatch.StartNew() : null;
+                            Stopwatch similarCacheStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                             // Approximate hashes can alias a short dialogue line with
                             // a visually similar blank frame. Keep fuzzy reuse for the
                             // primary subtitle layout, but require exact matches for
@@ -4282,7 +4326,7 @@ namespace GI_Subtitles.Views
                                 recognitionSource = useSubtitleTextFilter
                                     ? "paddle-ocr-subtitle-filter"
                                     : "paddle-ocr-region";
-                                Stopwatch ocrStopwatch = debug ? Stopwatch.StartNew() : null;
+                                Stopwatch ocrStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                                 OCRResult ocrResult = useSubtitleTextFilter
                                     ? data.engine.DetectSubtitleTextFromMat(frameToProcess)
                                     : data.engine.DetectTextFromMat(frameToProcess);
@@ -4329,7 +4373,7 @@ namespace GI_Subtitles.Views
                     }
                     finally
                     {
-                        if (workerStopwatch != null)
+                        if (debug && workerStopwatch != null)
                         {
                             Logger.Log.Debug(
                                 $"[OCR timing #{diagnosticId}] workerMs={workerStopwatch.Elapsed.TotalMilliseconds:F1}, " +
@@ -4405,7 +4449,8 @@ namespace GI_Subtitles.Views
                                 recognizedTextMayBeClipped,
                                 diagnosticId,
                                 isStableFrame,
-                                out subtitleMatched);
+                                out subtitleMatched,
+                                out matchCostMs);
                             if (overlappingDisplay == null && subtitleMatched &&
                                 !recognizedBounds.IsEmpty && !recognizedTextMayBeClipped)
                             {
@@ -4425,6 +4470,7 @@ namespace GI_Subtitles.Views
                     }
                     catch (Exception ex)
                     {
+                        applyFailed = true;
                         Logger.Log.Error(ex);
                     }
                     finally
@@ -4445,6 +4491,20 @@ namespace GI_Subtitles.Views
                                 $"firstChangeToUiMs={fromPixelChangeToUiMs:F1}");
                         }
 
+                        if (diagnosticId != 0)
+                        {
+                            bool stale = staleWork || recognitionEpoch != _recognitionEpoch || ocrGame != _overlaySession.AppliedGame;
+                            _pipelineDiagnostics.Record(new PipelineDiagnosticRecord
+                            {
+                                Kind = "ocr", Id = diagnosticId, SampleId = sourceSampleId, Game = ocrGame, Epoch = recognitionEpoch, Pair = pairIndex.HasValue ? pairIndex + 1 : null,
+                                Source = recognitionSource,
+                                Outcome = stale ? "stale-discarded" : applyFailed ? "apply-failed" : !recognitionCompleted ? "ocr-failed" : string.IsNullOrWhiteSpace(recognizedText) || recognizedText.Length < 2 ? "no-text" : subtitleMatched ? "matched" : "match-miss",
+                                TotalMs = (Stopwatch.GetTimestamp() - ocrStartedTimestamp) * 1000.0 / Stopwatch.Frequency,
+                                QueueMs = qualifiedTicks == 0 ? 0 : Math.Max(0, (ocrStartedTimestamp - qualifiedTicks) * 1000.0 / Stopwatch.Frequency),
+                                HashMs = hashMs + similarCacheMs, OcrMs = ocrMs, MatchMs = matchCostMs,
+                                UiWaitMs = uiDispatchWaitMs, ApplyMs = applyRecognizedTextMs, TextLength = recognizedText?.Length ?? 0
+                            });
+                        }
                         if (ShouldCollectSamplingDiagnostics)
                         {
                             string resultMessage = !applyCompleted
@@ -4495,8 +4555,10 @@ namespace GI_Subtitles.Views
             bool textMayBeClipped,
             long diagnosticId,
             bool stableFrame,
-            out bool subtitleMatched)
+            out bool subtitleMatched,
+            out double matchCostMs)
         {
+            matchCostMs = 0;
             subtitleMatched = false;
             bool usable = recognitionCompleted && recognizedText != null && recognizedText.Length >= 2;
             string header = "";
@@ -4507,6 +4569,7 @@ namespace GI_Subtitles.Views
             bool provisionalMatchRejected = false;
             if (usable)
             {
+                long matchStarted = diagnosticId != 0 ? Stopwatch.GetTimestamp() : 0;
                 matchMiss = !TryMatchOcrText(
                     recognizedText,
                     out header,
@@ -4514,6 +4577,7 @@ namespace GI_Subtitles.Views
                     out key,
                     out original,
                     diagnosticId);
+                if (matchStarted != 0) matchCostMs = (Stopwatch.GetTimestamp() - matchStarted) * 1000.0 / Stopwatch.Frequency;
                 if (!matchMiss && !stableFrame &&
                     !IsReliableProvisionalSubtitleMatch(recognizedText, original))
                 {
@@ -5054,7 +5118,9 @@ namespace GI_Subtitles.Views
         private ExtraPathSample CollectExtraPathSample(
             SamplingBatchResult timing,
             long diagnosticId,
-            bool hasVisibleSubtitle)
+            bool hasVisibleSubtitle,
+            GI_Subtitles.Core.Screen.FrameCaptureBatch frames,
+            List<PairSamplingRequest> requests)
         {
             if (!_overlaySession.HasValidCapture ||
                 !TryGetFirstValidCaptureScreen(out System.Drawing.Rectangle screen))
@@ -5067,8 +5133,20 @@ namespace GI_Subtitles.Views
                 return ExtraPathSample.None;
             }
 
-            ExtraPathSample extra = ObserveDarkScreen(screen, timing, diagnosticId, hasVisibleSubtitle);
-            ExtraPathSample result = ObserveDialogueOptions(screen, timing, extra);
+            bool dialogueDue, darkDue;
+            lock (_extraPathSync)
+            {
+                DateTime now = DateTime.UtcNow;
+                dialogueDue = _overlaySession.AllowsDialogueOptionScan && now - _lastDialogueOptionScanTime >= DialogueOptionScanInterval;
+                darkDue = _overlaySession.DarkScreenScanOn && !hasVisibleSubtitle && now - _lastDarkScreenScanTime >= DarkScreenScanInterval;
+            }
+            // Only stage a broad frame when a broad consumer is already due and another consumer can reuse it.
+            bool fullResolution = Math.Max(screen.Width, screen.Height) <= DialogueOptionAnalysisMaxSide;
+            bool containsPair = requests.Any(r => screen.Contains(new System.Drawing.Rectangle(r.Capture.X, r.Capture.Y, r.Capture.Width, r.Capture.Height)));
+            if (dialogueDue && (darkDue || (fullResolution && containsPair)))
+                frames.PrimeScaled(screen, DialogueOptionAnalysisMaxSide);
+            ExtraPathSample extra = ObserveDarkScreen(screen, timing, diagnosticId, hasVisibleSubtitle, frames);
+            ExtraPathSample result = ObserveDialogueOptions(screen, timing, extra, frames);
             timing.ExtraPathState =
                 $"dark={timing.DarkScreenScanState ?? "not-run"},dialogue={timing.DialogueScanState ?? "not-run"}";
             return result;
@@ -5109,7 +5187,8 @@ namespace GI_Subtitles.Views
             System.Drawing.Rectangle screen,
             SamplingBatchResult timing,
             long diagnosticId,
-            bool hasVisibleSubtitle)
+            bool hasVisibleSubtitle,
+            GI_Subtitles.Core.Screen.FrameCaptureBatch frames)
         {
             if (!_overlaySession.DarkScreenScanOn)
             {
@@ -5151,8 +5230,8 @@ namespace GI_Subtitles.Views
                     (int)Math.Round(screen.Width * 0.90),
                     (int)Math.Round(screen.Height * 0.45));
 
-                Stopwatch stageStopwatch = debug ? Stopwatch.StartNew() : null;
-                searchBitmap = CaptureRectangleScaled(
+                Stopwatch stageStopwatch = Stopwatch.StartNew();
+                searchBitmap = frames.CaptureScaled(
                     searchBounds,
                     DarkScreenAnalysisMaxSide);
                 double stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
@@ -5164,19 +5243,19 @@ namespace GI_Subtitles.Views
                     return ExtraPathSample.None;
                 }
 
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 Mat rawSearchMat = searchBitmap.ToMat();
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraBitmapToMatMs += stageMs;
                 timing.DarkScreenBitmapToMatMs += stageMs;
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 searchMat = LimitFrameSize(rawSearchMat, DarkScreenAnalysisMaxSide);
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraPreprocessMs += stageMs;
                 timing.DarkScreenPreprocessMs += stageMs;
                 searchBitmap.Dispose();
                 searchBitmap = null;
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 bool found = DarkScreenSubtitleDetector.TryFindSubtitleRegion(
                     searchMat,
                     out OpenCvSharp.Rect candidateRegion,
@@ -5215,16 +5294,16 @@ namespace GI_Subtitles.Views
                     candidateRegion.Y,
                     candidateRegion.Width,
                     candidateRegion.Height);
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 candidateFrame = new Mat(searchMat, bitmapRegion).Clone();
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraPreprocessMs += stageMs;
                 timing.DarkScreenPreprocessMs += stageMs;
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 candidateBitmap = candidateFrame.ToBitmap();
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraMatToBitmapMs += stageMs;
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 string candidateHash = ImageProcessor.ComputeRobustHash(candidateFrame);
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraDetectionMs += stageMs;
@@ -5262,6 +5341,7 @@ namespace GI_Subtitles.Views
                     if (needsOcr)
                     {
                         DisposeDarkScreenHold();
+                        _darkScreenSampleId = diagnosticId;
                         _darkScreenBitmap = candidateBitmap;
                         _darkScreenMat = candidateFrame;
                         _darkScreenPendingHash = candidateHash;
@@ -5333,7 +5413,8 @@ namespace GI_Subtitles.Views
         private ExtraPathSample ObserveDialogueOptions(
             System.Drawing.Rectangle screen,
             SamplingBatchResult timing,
-            ExtraPathSample extra)
+            ExtraPathSample extra,
+            GI_Subtitles.Core.Screen.FrameCaptureBatch frames)
         {
             extra = extra ?? ExtraPathSample.None;
             if (!_overlaySession.AllowsDialogueOptionScan)
@@ -5358,8 +5439,8 @@ namespace GI_Subtitles.Views
             Mat screenMat = null;
             try
             {
-                Stopwatch stageStopwatch = debug ? Stopwatch.StartNew() : null;
-                screenBitmap = CaptureRectangleScaled(
+                Stopwatch stageStopwatch = Stopwatch.StartNew();
+                screenBitmap = frames.CaptureScaled(
                     screen,
                     DialogueOptionAnalysisMaxSide);
                 double stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
@@ -5371,12 +5452,12 @@ namespace GI_Subtitles.Views
                     return extra;
                 }
 
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 Mat rawScreenMat = screenBitmap.ToMat();
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraBitmapToMatMs += stageMs;
                 timing.DialogueBitmapToMatMs += stageMs;
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 screenMat = LimitFrameSize(rawScreenMat, DialogueOptionAnalysisMaxSide);
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraPreprocessMs += stageMs;
@@ -5387,7 +5468,7 @@ namespace GI_Subtitles.Views
                 double coordinateScaleY = screen.Height / (double)screenMat.Height;
 
                 double threshold = Config.Get("DialogueOptionTemplateThreshold", 0.74);
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 if (!DialogueOptionDetector.TryFindTextRegion(
                         screenMat,
                         out OpenCvSharp.Rect relativeTextRegion,
@@ -5439,16 +5520,16 @@ namespace GI_Subtitles.Views
                     relativeTextRegion.Y,
                     relativeTextRegion.Width,
                     relativeTextRegion.Height);
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 Mat optionFrame = new Mat(screenMat, bitmapRegion).Clone();
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraPreprocessMs += stageMs;
                 timing.DialoguePreprocessMs += stageMs;
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 Bitmap optionBitmap = optionFrame.ToBitmap();
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraMatToBitmapMs += stageMs;
-                stageStopwatch = debug ? Stopwatch.StartNew() : null;
+                stageStopwatch = Stopwatch.StartNew();
                 string optionHash = ImageProcessor.ComputeRobustHash(optionFrame);
                 stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                 timing.ExtraDetectionMs += stageMs;
@@ -5460,6 +5541,7 @@ namespace GI_Subtitles.Views
                     if (!duplicate)
                     {
                         _lastDialogueOptionHash = optionHash;
+                        _dialogueOptionSampleId = timing.SampleId;
                         HoldDialogueOptionFrames(
                             optionBitmap,
                             optionFrame,
@@ -5507,13 +5589,26 @@ namespace GI_Subtitles.Views
             double coordinateScaleY,
             double templateConfidence)
         {
+            long diagnosticStarted = Stopwatch.GetTimestamp();
+            long recordId = Interlocked.Increment(ref _ocrDiagnosticSequence);
+            long sourceSample = _dialogueOptionSampleId;
+            bool completed = false;
+            bool staleWork = false;
+            int? workSlot = _overlaySession.BusyOcrSlot, workGeneration = _overlaySession.BusyOcrGeneration;
+            double optionsOcrMs = 0;
             _isOcrRunning = true;
+            int recognitionEpoch = _recognitionEpoch;
             string ocrGame = _overlaySession.AppliedGame;
             bool miss = true;
             string ocrText = null;
             try
             {
                 OCRResult result = await Task.Run(() => data.engine.DetectTextFromMat(frame));
+                completed = true;
+                optionsOcrMs = (Stopwatch.GetTimestamp() - diagnosticStarted) * 1000.0 / Stopwatch.Frequency;
+                AllowAutomaticCapture();
+                staleWork = !_overlaySession.IsOcrWorkCurrent(workSlot, workGeneration);
+                if (recognitionEpoch != _recognitionEpoch || staleWork) return;
                 var candidates = new List<DialogueOptionCandidate>();
                 IEnumerable<PaddleOCRSharp.TextBlock> blocks = result?.TextBlocks ??
                     Enumerable.Empty<PaddleOCRSharp.TextBlock>();
@@ -5555,15 +5650,23 @@ namespace GI_Subtitles.Views
             }
             finally
             {
+                if (recordId != 0) _pipelineDiagnostics.Record(new PipelineDiagnosticRecord
+                {
+                    Kind = "ocr-options", Id = recordId, SampleId = sourceSample, Game = ocrGame, Epoch = recognitionEpoch, Source = "dialogue-options",
+                    TotalMs = (Stopwatch.GetTimestamp() - diagnosticStarted) * 1000.0 / Stopwatch.Frequency,
+                    OcrMs = optionsOcrMs, TextLength = ocrText?.Length ?? 0,
+                    Outcome = staleWork || recognitionEpoch != _recognitionEpoch || ocrGame != _overlaySession.AppliedGame ? "stale-discarded" : !completed ? "ocr-failed" : miss ? "no-options" : "options-recognized"
+                });
                 frame?.Dispose();
                 bitmap?.Dispose();
                 _isOcrRunning = false;
-                if (string.Equals(ocrGame, _overlaySession.AppliedGame, StringComparison.Ordinal))
+                if (recognitionEpoch == _recognitionEpoch && string.Equals(ocrGame, _overlaySession.AppliedGame, StringComparison.Ordinal))
                 {
                     _overlaySession.CompleteOcr(miss, ocrText: miss ? null : ocrText);
                 }
                 else
                 {
+                    _overlaySession.CompleteOcr(miss: true);
                     _lastDialogueOptionHash = null;
                     _lastDialogueOptions = new List<DialogueOptionCandidate>();
                 }
