@@ -1642,7 +1642,8 @@ namespace GI_Subtitles.Views
             bool hasVisibleSubtitle)
         {
             using var frames = new GI_Subtitles.Core.Screen.FrameCaptureBatch(CaptureRectangle, CaptureRectangleScaled,
-                requests.Select(r => new System.Drawing.Rectangle(r.Capture.X, r.Capture.Y, r.Capture.Width, r.Capture.Height)));
+                requests.Select(r => new System.Drawing.Rectangle(r.Capture.X, r.Capture.Y, r.Capture.Width, r.Capture.Height)),
+                (bounds, error) => Logger.Log.Warn($"Shared frame capture failed for {bounds}: {error.Message}"));
             Stopwatch workerStopwatch = Stopwatch.StartNew();
             long workerStartedTimestamp = Stopwatch.GetTimestamp();
             var result = new SamplingBatchResult
@@ -5144,7 +5145,7 @@ namespace GI_Subtitles.Views
             bool fullResolution = Math.Max(screen.Width, screen.Height) <= DialogueOptionAnalysisMaxSide;
             bool containsPair = requests.Any(r => screen.Contains(new System.Drawing.Rectangle(r.Capture.X, r.Capture.Y, r.Capture.Width, r.Capture.Height)));
             if (dialogueDue && (darkDue || (fullResolution && containsPair)))
-                frames.PrimeScaled(screen, DialogueOptionAnalysisMaxSide);
+                frames.TryPrimeScaled(screen, DialogueOptionAnalysisMaxSide);
             ExtraPathSample extra = ObserveDarkScreen(screen, timing, diagnosticId, hasVisibleSubtitle, frames);
             ExtraPathSample result = ObserveDialogueOptions(screen, timing, extra, frames);
             timing.ExtraPathState =
@@ -5946,8 +5947,8 @@ namespace GI_Subtitles.Views
 
         private Bitmap CaptureRectangle(System.Drawing.Rectangle bounds)
         {
-#if BORDERLESS_CAPTURE_PREVIEW
             string game = _overlaySession.AppliedGame;
+#if BORDERLESS_CAPTURE_PREVIEW
             return _borderlessCapture.Capture(game, bounds, RequiredCaptureWindow(game));
 #else
             return _useLegacyScreenCapture ? CaptureLegacyRectangle(bounds) :

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 
 namespace GI_Subtitles.Core.Screen
 {
@@ -18,6 +19,9 @@ namespace GI_Subtitles.Core.Screen
         private readonly Func<Rectangle, int, Bitmap> _captureScaled;
         private readonly List<Snapshot> _snapshots = new List<Snapshot>();
         private readonly List<Rectangle> _sharedGroups = new List<Rectangle>();
+        private readonly Dictionary<(Rectangle Bounds, int MaxSide), ExceptionDispatchInfo> _failedSharedCaptures =
+            new Dictionary<(Rectangle Bounds, int MaxSide), ExceptionDispatchInfo>();
+        private readonly Action<Rectangle, Exception> _reportSharedFailure;
         private bool _disposed;
         public int PhysicalCaptures { get; private set; }
         public int ReusedRequests { get; private set; }
@@ -26,10 +30,11 @@ namespace GI_Subtitles.Core.Screen
         public int CaptureFailures { get; private set; }
 
         public FrameCaptureBatch(Func<Rectangle, Bitmap> capture, Func<Rectangle, int, Bitmap> captureScaled,
-            IEnumerable<Rectangle> fullResolutionRegions)
+            IEnumerable<Rectangle> fullResolutionRegions, Action<Rectangle, Exception> reportSharedFailure = null)
         {
             _capture = capture ?? throw new ArgumentNullException(nameof(capture));
             _captureScaled = captureScaled ?? throw new ArgumentNullException(nameof(captureScaled));
+            _reportSharedFailure = reportSharedFailure;
             var groups = new List<Tuple<Rectangle, int>>();
             foreach (Rectangle region in fullResolutionRegions)
             {
@@ -55,6 +60,26 @@ namespace GI_Subtitles.Core.Screen
             if (maxSide <= 0) throw new ArgumentOutOfRangeException(nameof(maxSide));
             Bitmap image = Acquire(bounds, maxSide);
             _snapshots.Add(new Snapshot { Bounds = bounds, Image = image });
+        }
+
+        public bool TryPrimeScaled(Rectangle bounds, int maxSide)
+        {
+            Check(); Validate(bounds);
+            if (maxSide <= 0) throw new ArgumentOutOfRangeException(nameof(maxSide));
+            var key = (bounds, EffectiveMaxSide(bounds, maxSide));
+            if (_failedSharedCaptures.ContainsKey(key)) return false;
+
+            try
+            {
+                PrimeScaled(bounds, maxSide);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _failedSharedCaptures.Add(key, ExceptionDispatchInfo.Capture(ex));
+                _reportSharedFailure?.Invoke(bounds, ex);
+                return false;
+            }
         }
 
         public Bitmap Capture(Rectangle bounds) => Read(bounds, Math.Max(bounds.Width, bounds.Height), true);
@@ -89,11 +114,17 @@ namespace GI_Subtitles.Core.Screen
             if (fullResolution)
             {
                 foreach (Rectangle group in _sharedGroups)
-                    if (group.Contains(bounds)) { PrimeScaled(group, Math.Max(group.Width, group.Height)); return Read(bounds, maxSide, true); }
+                    if (group.Contains(bounds) && TryPrimeScaled(group, Math.Max(group.Width, group.Height)))
+                        return Read(bounds, maxSide, true);
             }
+            if (_failedSharedCaptures.TryGetValue((bounds, EffectiveMaxSide(bounds, maxSide)), out var failure))
+                failure.Throw();
             // A single small ROI goes straight to the backend: no full-screen staging or extra clone.
             return Acquire(bounds, fullResolution ? 0 : maxSide);
         }
+
+        private static int EffectiveMaxSide(Rectangle bounds, int maxSide) =>
+            Math.Min(Math.Max(bounds.Width, bounds.Height), maxSide);
 
         private Bitmap Acquire(Rectangle bounds, int maxSide)
         {

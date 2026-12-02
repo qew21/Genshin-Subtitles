@@ -18,6 +18,38 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void FailedSharedCapture_StillLetsContainedRegionsReadIndependently()
+        {
+            var shared = new Rectangle(0, 0, 100, 100);
+            var region = new Rectangle(10, 10, 20, 20);
+            int sharedAttempts = 0;
+            int reports = 0;
+            using (var batch = new FrameCaptureBatch(
+                bounds => new Bitmap(bounds.Width, bounds.Height),
+                (bounds, maxSide) =>
+                {
+                    if (bounds != shared) return new Bitmap(bounds.Width, bounds.Height);
+                    sharedAttempts++;
+                    throw new InvalidOperationException("Shared capture failed.");
+                },
+                new[] { shared, region },
+                (bounds, error) => reports++))
+            {
+                Assert.IsFalse(batch.TryPrimeScaled(shared, 100));
+                using (var dark = batch.CaptureScaled(region, 20))
+                using (var subtitle = batch.Capture(region))
+                {
+                    Assert.AreEqual(region.Size, dark.Size);
+                    Assert.AreEqual(region.Size, subtitle.Size);
+                }
+                Assert.ThrowsExactly<InvalidOperationException>(() => batch.CaptureScaled(shared, 100));
+                Assert.AreEqual(1, sharedAttempts);
+                Assert.AreEqual(1, reports);
+                Assert.AreEqual(1, batch.CaptureFailures);
+            }
+        }
+
+        [TestMethod]
         public void SingleSmallRegion_IsDirectWithoutStagingOrCopy()
         {
             var bounds = new Rectangle(20, 30, 200, 80);
