@@ -134,6 +134,13 @@
     <Reference Include="WindowsBase" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="TestUiLanguageResources.cs" />
+    <Compile Include="TestDwmWindowCapture.cs" />
+    <Compile Include="TestFrameCaptureBatch.cs" />
+    <Compile Include="TestPipelineDiagnostics.cs" />
+    <Compile Include="TestPipelineDiagnosticLog.cs" />
+    <Compile Include="TestSubtitleTextLayout.cs" />
+    <Compile Include="TestGameAutoRecognition.cs" />
     <Compile Include="Config.cs" />
     <Compile Include="TestEndfieldTextMapSource.cs" />
     <Compile Include="TestGitLabTextMapSource.cs" />

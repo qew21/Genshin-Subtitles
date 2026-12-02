@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -58,6 +58,8 @@
       <HintPath>$(PreviewSdkRoot)UnionMetadata\$(PreviewSdkVersion)\Windows.winmd</HintPath>
       <Private>False</Private>
     </Reference>
+  </ItemGroup>
+  <ItemGroup>
     <Reference Include="SharpDX">
       <HintPath>..\packages\SharpDX.4.2.0\lib\net45\SharpDX.dll</HintPath>
     </Reference>
@@ -145,6 +147,16 @@
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </ApplicationDefinition>
+    <Compile Include="Core\UI\UiLanguageResources.cs" />
+    <Compile Include="Core\Screen\FrameCaptureBatch.cs" />
+    <Compile Include="Core\Overlay\PipelineDiagnostics.cs" />
+    <Compile Include="Core\Overlay\PipelineDiagnosticLog.cs" />
+    <Compile Include="Views\MainWindow.PipelineDiagnostics.cs" />
+    <Compile Include="Core\Overlay\SubtitleTextLayout.cs" />
+    <Compile Include="Views\MainWindow.SubtitleLayout.cs" />
+    <Compile Include="Views\SettingsWindow.SubtitlePreview.cs" />
+    <Compile Include="Core\Overlay\GameAutoRecognition.cs" />
+    <Compile Include="Views\MainWindow.AutoRecognition.cs" />
     <Compile Include="Core\Config\Config.cs" />
     <Compile Include="Core\Config\IConfigMap.cs" />
     <Compile Include="Core\Config\AppConfigMap.cs" />
@@ -198,7 +210,8 @@
     <Compile Include="Services\Translation\BilingualTextSearchMatcher.cs" />
     <Compile Include="Core\Screen\ScreenInfo.cs" />
     <Compile Include="Core\Screen\GameWindowCaptureSource.cs" Condition="'$(BorderlessCapturePreview)' == 'true'" />
-    <Compile Include="Core\Screen\GameWindowLocator.cs" Condition="'$(BorderlessCapturePreview)' == 'true'" />
+    <Compile Include="Core\Screen\GameWindowLocator.cs" />
+    <Compile Include="Core\Screen\DwmWindowCapture.cs" />
     <Compile Include="Core\Screen\BorderlessCapturePreview.cs" Condition="'$(BorderlessCapturePreview)' == 'true'" />
     <Compile Include="Core\Screen\SubtitleTextRegionDetector.cs" />
     <Compile Include="Views\RegionPairSettings.cs" />

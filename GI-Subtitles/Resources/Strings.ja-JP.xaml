@@ -1,4 +1,4 @@
-<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+﻿<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <sys:String x:Key="Tab_Language" xmlns:sys="clr-namespace:System;assembly=mscorlib">言語パック管理</sys:String>
     <sys:String x:Key="Tab_Hotkeys" xmlns:sys="clr-namespace:System;assembly=mscorlib">ホットキー</sys:String>
@@ -326,4 +326,35 @@
     <sys:String x:Key="SubtitleStyle_Background_Warm" xmlns:sys="clr-namespace:System;assembly=mscorlib">暖色ブラウン</sys:String>
     <sys:String x:Key="SubtitleStyle_Contrast" xmlns:sys="clr-namespace:System;assembly=mscorlib">コントラスト</sys:String>
     <sys:String x:Key="SubtitleStyle_Outline" xmlns:sys="clr-namespace:System;assembly=mscorlib">濃い縁取りと影を表示</sys:String>
+    <sys:String x:Key="Config_AutoRecognizeGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">選択したゲームで自動認識</sys:String>
+    <sys:String x:Key="AutoRecognition_Disabled" xmlns:sys="clr-namespace:System;assembly=mscorlib">自動認識はオフです。ホットキーで開始・停止できます</sys:String>
+    <sys:String x:Key="AutoRecognition_Waiting" xmlns:sys="clr-namespace:System;assembly=mscorlib">選択したゲームの起動を待機中</sys:String>
+    <sys:String x:Key="AutoRecognition_Starting" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームウィンドウの準備を待機中</sys:String>
+    <sys:String x:Key="AutoRecognition_Minimized" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームが最小化されているため一時停止中</sys:String>
+    <sys:String x:Key="AutoRecognition_Background" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームがバックグラウンドです。戻ると再開します</sys:String>
+    <sys:String x:Key="AutoRecognition_Running" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームを自動認識中</sys:String>
+    <sys:String x:Key="AutoRecognition_UserPaused" xmlns:sys="clr-namespace:System;assembly=mscorlib">手動で一時停止中。開始・停止ホットキーで自動認識を再開</sys:String>
+    <sys:String x:Key="AutoRecognition_Engine" xmlns:sys="clr-namespace:System;assembly=mscorlib">OCR エンジンが未準備です。読み込みエラーを確認してください</sys:String>
+    <sys:String x:Key="AutoRecognition_Data" xmlns:sys="clr-namespace:System;assembly=mscorlib">言語データが未準備です。ダウンロードと読み込み結果を確認してください</sys:String>
+    <sys:String x:Key="AutoRecognition_Region" xmlns:sys="clr-namespace:System;assembly=mscorlib">認識範囲を設定してください</sys:String>
+    <sys:String x:Key="AutoRecognition_DetectionFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲーム検出に失敗しました。ログとゲーム設定を確認してください。再試行します</sys:String>
+    <sys:String x:Key="SubtitleLayout_Job" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">字幕レイアウト</sys:String>
+    <sys:String x:Key="SubtitleLayout_Overflow" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">字幕が表示範囲を超えています。表示範囲を広げてください。</sys:String>
+    <sys:String x:Key="SubtitleLayout_Fits" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">全文を表示できます。必要な場合のみ文字を縮小します。</sys:String>
+    <sys:String x:Key="SubtitleLayout_Missing" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">範囲設定で表示範囲を設定してください。</sys:String>
+    <sys:String x:Key="SubtitleLayout_Region" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">範囲 {0}</sys:String>
+    <sys:String x:Key="SubtitleLayout_DarkRegion" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">暗転字幕範囲</sys:String>
+    <sys:String x:Key="SubtitleLayout_ChoiceRegion" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">選択肢範囲</sys:String>
+    <sys:String x:Key="SubtitleLayout_Light" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">明るい背景</sys:String>
+    <sys:String x:Key="SubtitleLayout_Dark" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">暗い背景</sys:String>
+    <sys:String x:Key="SubtitleLayout_Busy" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">グラデーション背景</sys:String>
+    <sys:String x:Key="SubtitleLayout_Status" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">表示範囲 {0}×{1} px / {2}×{3} DIP · プレビュー {4}% · 文字 {5} DIP</sys:String>
+    <sys:String x:Key="SubtitleLayout_Sample" xmlns:sys="clr-namespace:System;assembly=mscorlib" xml:space="preserve">夜明け前に出発すれば、日没までには山頂の古い観測所に到着できるでしょう。
+If we leave before sunrise, we should reach the old observatory by nightfall.</sys:String>
+    <sys:String x:Key="SubtitleLayout_Rule" xmlns:sys="clr-namespace:System;assembly=mscorlib">はみ出す場合のみ18 DIPまで縮小します。設定値がより小さい場合はその値を保ちます。プレビュー倍率は実際の字幕に影響しません。</sys:String>
+    <sys:String x:Key="DwmCapture_Failed" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} ゲームウィンドウ、表示モード、認識範囲を確認してください。</sys:String>
+    <sys:String x:Key="Config_CaptureBackend" xmlns:sys="clr-namespace:System;assembly=mscorlib">画面キャプチャ方式</sys:String>
+    <sys:String x:Key="Config_CaptureDwm" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM ゲームウィンドウ（既定）</sys:String>
+    <sys:String x:Key="Config_CaptureLegacy" xmlns:sys="clr-namespace:System;assembly=mscorlib">画面キャプチャ（従来方式）</sys:String>
+    <sys:String x:Key="Config_CaptureHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM は枠を表示せずゲームウィンドウを取得します。互換性に問題がある場合は従来方式に切り替えてください。従来方式ではゲームに重なる他のウィンドウも映ります。変更はすぐに反映されます。</sys:String>
 </ResourceDictionary>

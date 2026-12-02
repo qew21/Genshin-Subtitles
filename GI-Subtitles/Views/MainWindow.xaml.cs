@@ -1,4 +1,4 @@
-using Emgu.CV.Dnn;
+﻿using Emgu.CV.Dnn;
 using OpenCvSharp;
 using OpenCvSharp.Extensions;
 using PaddleOCRSharp;
