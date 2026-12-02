@@ -122,6 +122,7 @@ namespace GI_Subtitles.Views
 
         private void SetRecognitionRunning(bool running)
         {
+            if (running && _recognitionClosing) return;
             if (_overlaySession.RecognitionRunning == running) return;
             if (!running)
             {
@@ -158,6 +159,7 @@ namespace GI_Subtitles.Views
 
         private bool AllowAutomaticCapture()
         {
+            if (_recognitionClosing) return false;
             if (!AutomaticRecognitionEnabled) return true;
             if (_overlaySession.RecognitionRunning &&
                 GameWindowLocator.IsForegroundGameWindow(RequiredCaptureWindow(_overlaySession.AppliedGame) ?? IntPtr.Zero))

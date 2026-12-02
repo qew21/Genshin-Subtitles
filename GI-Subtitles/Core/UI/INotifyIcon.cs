@@ -71,7 +71,7 @@ namespace GI_Subtitles.Core.UI
             {
                 data?.OpenSettings();
             };
-            exitItem.Click += (sender, e) => { System.Windows.Application.Current.Shutdown(); };
+            exitItem.Click += (sender, e) => System.Windows.Application.Current.MainWindow.Close();
             contextMenuStrip.Items.Add(versionItem);
             contextMenuStrip.Items.Add(availableUpdateItem);
             contextMenuStrip.Items.Add(new ToolStripSeparator());

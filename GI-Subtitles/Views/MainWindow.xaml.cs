@@ -3117,6 +3117,7 @@ namespace GI_Subtitles.Views
 
         private void TryStartBusyOcr()
         {
+            if (_recognitionClosing) return;
             if (_isOcrRunning || Interlocked.CompareExchange(ref OCR_TIMER, 0, 0) != 0)
             {
                 return;
@@ -5405,7 +5406,6 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void DisposeDarkScreenHold()
         private void ResetExtraPathSamplingState()
         {
             lock (_extraPathSync)
@@ -5422,6 +5422,7 @@ namespace GI_Subtitles.Views
             }
         }
 
+        private void DisposeDarkScreenHold()
         {
             lock (_extraPathSync)
             {
@@ -6192,20 +6193,55 @@ namespace GI_Subtitles.Views
         }
 
 
-        private void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+        private bool _shutdownWorkersCompleted;
+
+        private async void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            if (!_shutdownWorkersCompleted)
+            {
+                e.Cancel = true;
+                if (_recognitionClosing) return;
+                _recognitionClosing = true;
+                ++_recognitionEpoch;
+                _gameWatch.Stop();
+                OCRTimer.Stop();
+                UITimer.Stop();
+                _overlaySession.StopRecognition(clearDisplay: true);
+                _forceRefreshPending = false;
+                StopAudio();
+                ApplyPairOverlay();
+                try
+                {
+                    // Awaiting on the dispatcher keeps the window responsive while the
+                    // capture lock and GPU readback finish on a background thread.
+                    await Task.Run(() =>
+                    {
+                        _dwmCapture.Dispose();
+#if BORDERLESS_CAPTURE_PREVIEW
+                        _borderlessCapture.Dispose();
+#endif
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log.Error("Failed to release capture resources during shutdown.", ex);
+                }
+                while (_isOcrRunning || _autoRegionOcrInFlight || Interlocked.CompareExchange(ref OCR_TIMER, 0, 0) != 0)
+                    await Task.Delay(25);
+                ResetExtraPathSamplingState();
+                _shutdownWorkersCompleted = true;
+                await Task.Yield();
+                System.Windows.Application.Current.Shutdown();
+                return;
+            }
             _recognitionClosing = true;
             ++_recognitionEpoch;
             _gameWatch.Stop();
             _pipelineDiagnostics.Observer = null;
             _pipelineLog?.Dispose();
-            _dwmCapture.Dispose();
             OCRTimer.Stop();
             UITimer.Stop();
             _overlaySession.StopRecognition();
-#if BORDERLESS_CAPTURE_PREVIEW
-            _borderlessCapture.Dispose();
-#endif
             if (debug)
             {
                 Dispatcher.Hooks.OperationStarted -= OnDispatcherOperationStarted;
@@ -8190,7 +8226,7 @@ namespace GI_Subtitles.Views
                     "Tray_UpdateInstalling", "Version {0} verified; preparing installation",
                     manifest.Version);
                 StartUpdateInstallerCoordinator(msi);
-                System.Windows.Application.Current.Shutdown();
+                Close();
             }
             catch (Exception ex)
             {
