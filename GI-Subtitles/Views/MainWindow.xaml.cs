@@ -1409,6 +1409,8 @@ namespace GI_Subtitles.Views
 
             UITimer.Interval = new TimeSpan(0, 0, 0, 0, 500);
             UITimer.Tick += UpdateText;    // Delegate: method to execute
+            InitializePipelineDiagnostics();
+            InitializeAutoRecognition();
 
             _dragHandleTimer.Start();
 
@@ -1441,12 +1443,13 @@ namespace GI_Subtitles.Views
 
         public void GetOCR(object sender, EventArgs e)
         {
+            if (!AllowAutomaticCapture()) return;
             UpdateOcrSamplingInterval();
             if (notify?.isContextMenuOpen == true)
             {
+                int skipped = Interlocked.Increment(ref _samplingTicksSkippedMenu);
                 if (ShouldCollectSamplingDiagnostics)
                 {
-                    int skipped = Interlocked.Increment(ref _samplingTicksSkippedMenu);
                     if (skipped == 1)
                     {
                         AddDebugSamplingOverlayEntry(GetDebugSamplingText("Debug_TrayMenuOpen"));
@@ -1589,6 +1592,7 @@ namespace GI_Subtitles.Views
             long taskQueuedTimestamp)
         {
             SamplingBatchResult batch = null;
+            int recognitionEpoch = _recognitionEpoch;
             Exception failure = null;
             try
             {
@@ -1622,7 +1626,8 @@ namespace GI_Subtitles.Views
                 sampleIntervalMs,
                 setupTiming,
                 sampleStartedTimestamp,
-                workerCompletedTimestamp)));
+                workerCompletedTimestamp,
+                recognitionEpoch)));
         }
 
         private SamplingBatchResult CaptureAndPrepareSampleBatch(
@@ -1813,7 +1818,8 @@ namespace GI_Subtitles.Views
                     return;
                 }
 
-                if (!_overlaySession.RecognitionRunning ||
+                AllowAutomaticCapture();
+                if (recognitionEpoch != _recognitionEpoch || !_overlaySession.RecognitionRunning ||
                     !string.Equals(sampledGame, _overlaySession.AppliedGame, StringComparison.Ordinal))
                 {
                     if (ShouldCollectSamplingDiagnostics)
@@ -3168,6 +3174,7 @@ namespace GI_Subtitles.Views
 
         private void ContinueOcrPipeline()
         {
+            if (!AllowAutomaticCapture()) return;
             if (_forceRefreshPending && !_isOcrRunning &&
                 Interlocked.CompareExchange(ref OCR_TIMER, 0, 0) == 0)
             {
@@ -4132,7 +4139,10 @@ namespace GI_Subtitles.Views
             long qualifiedTicks = 0,
             bool isStableFrame = true)
         {
+            int? workSlot = _overlaySession.BusyOcrSlot;
+            int? workGeneration = _overlaySession.BusyOcrGeneration;
             _isOcrRunning = true;
+            int recognitionEpoch = _recognitionEpoch;
             string ocrGame = _overlaySession.AppliedGame;
             // Per-pair OCR already has an explicitly configured capture area.
             // Keep all text inside it; filter only requests without a pair region.
@@ -4364,19 +4374,29 @@ namespace GI_Subtitles.Views
                         (Stopwatch.GetTimestamp() - uiDispatchRequestedTimestamp) * 1000.0 / Stopwatch.Frequency;
                     double setImageMs = 0;
                     double applyRecognizedTextMs = 0;
+                    double matchCostMs = 0;
+                    bool applyFailed = false;
+                    bool staleWork = false;
                     bool subtitleMatched = false;
                     bool applyCompleted = false;
                     try
                     {
+                        AllowAutomaticCapture();
+                        staleWork = !forceRefresh && !_overlaySession.IsOcrWorkCurrent(workSlot, workGeneration);
+                        if (recognitionEpoch != _recognitionEpoch || staleWork)
+                        {
+                            if (!forceRefresh) _overlaySession.CompleteOcr(miss: true);
+                            return;
+                        }
                         if (data.IsVisible && target != null)
                         {
-                            Stopwatch setImageStopwatch = debug ? Stopwatch.StartNew() : null;
+                            Stopwatch setImageStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                             data.SetImage(target);
                             setImageMs = setImageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                         }
-                        if (string.Equals(ocrGame, _overlaySession.AppliedGame, StringComparison.Ordinal))
+                        if (recognitionEpoch == _recognitionEpoch && string.Equals(ocrGame, _overlaySession.AppliedGame, StringComparison.Ordinal))
                         {
-                            Stopwatch applyStopwatch = debug ? Stopwatch.StartNew() : null;
+                            Stopwatch applyStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                             ApplyRecognizedText(
                                 recognizedText,
                                 recognitionCompleted,
@@ -4873,6 +4893,7 @@ namespace GI_Subtitles.Views
 
         private void ForceRefreshCurrentSubtitle()
         {
+            if (!AllowAutomaticCapture()) return;
             if (_isOcrRunning || Interlocked.CompareExchange(ref OCR_TIMER, 0, 0) != 0)
             {
                 _forceRefreshPending = true;
@@ -4918,6 +4939,7 @@ namespace GI_Subtitles.Views
             string capturedGame,
             long pipelineStartedTimestamp)
         {
+            int captureEpoch = _recognitionEpoch;
             ForceRefreshCaptureResult result = null;
             Exception failure = null;
             try
@@ -4973,7 +4995,8 @@ namespace GI_Subtitles.Views
                     return;
                 }
 
-                if (result?.Bitmap == null || result.Frame == null ||
+                AllowAutomaticCapture();
+                if (captureEpoch != _recognitionEpoch || result?.Bitmap == null || result.Frame == null ||
                     !string.Equals(capturedGame, _overlaySession.AppliedGame, StringComparison.Ordinal))
                 {
                     result?.Bitmap?.Dispose();
@@ -6041,6 +6064,12 @@ namespace GI_Subtitles.Views
 
         private void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            _recognitionClosing = true;
+            ++_recognitionEpoch;
+            _gameWatch.Stop();
+            _pipelineDiagnostics.Observer = null;
+            _pipelineLog?.Dispose();
+            _dwmCapture.Dispose();
             OCRTimer.Stop();
             UITimer.Stop();
             _overlaySession.StopRecognition();
@@ -7180,36 +7209,7 @@ namespace GI_Subtitles.Views
             {
                 if (wParam.ToInt32() == HOTKEY_ID_1)
                 {
-                    if (OCRTimer.IsEnabled)
-                    {
-                        if (_dragHandleDragging)
-                        {
-                            FinishDragHandle(commit: false);
-                        }
-                        _overlaySession.StopRecognition();
-                        OCRTimer.Stop();
-                        UITimer.Stop();
-                        UpdateDebugSamplingOverlayVisibility();
-                        ApplyPairOverlay();
-                        UpdateDragHandle();
-                        SystemSounds.Hand.Play();
-                        SwitchIcon("mask.ico");
-                    }
-                    else
-                    {
-                        _overlaySession.StartRecognition();
-                        if (_overlaySession.RecognitionRunning)
-                        {
-                            UpdateOcrSamplingInterval();
-                            UpdateDebugSamplingOverlayVisibility();
-                            ApplyPairOverlay();
-                            UpdateDragHandle();
-                            OCRTimer.Start();
-                            UITimer.Start();
-                            SystemSounds.Exclamation.Play();
-                            SwitchIcon("running.ico");
-                        }
-                    }
+                    ToggleRecognitionByUser();
                     handled = true;
                 }
                 else if (wParam.ToInt32() == HOTKEY_ID_2)

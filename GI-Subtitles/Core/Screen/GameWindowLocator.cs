@@ -46,6 +46,61 @@ namespace GI_Subtitles.Core.Screen
     /// </summary>
     public static class GameWindowLocator
     {
+        internal static bool IsKnownGameProcess(string game, string processName) =>
+            ProcessAliases.TryGetValue(game ?? string.Empty, out string[] aliases) && ContainsIgnoreCase(aliases, processName);
+        internal static bool TryRefresh(GameWindowInfo previous, out GameWindowInfo current)
+        {
+            current = null;
+            if (!IsWindowVisible(previous.Handle) || IsIconic(previous.Handle) ||
+                !TryGetClientBounds(previous.Handle, out Rectangle client) || client.Width <= 0 || client.Height <= 0 ||
+                !TryGetWindowBounds(previous.Handle, out Rectangle window)) return false;
+            current = new GameWindowInfo(previous.Handle, previous.ProcessName, previous.Title, client, window, CoversMonitor(client));
+            return true;
+        }
+        public static bool IsForegroundGameWindow(IntPtr handle)
+        {
+            return handle != IntPtr.Zero && GetForegroundWindow() == handle &&
+                IsWindowVisible(handle) && !IsIconic(handle);
+        }
+        // Unlike TryFind (capture placement), this preserves minimized and starting states.
+        // Known executable names are required: a browser title mentioning a game is not a game.
+        public static Core.Overlay.GamePresence Probe(string game, out IntPtr gameHandle)
+        {
+            gameHandle = IntPtr.Zero;
+            if (!ProcessAliases.TryGetValue(game ?? string.Empty, out string[] aliases))
+                throw new InvalidOperationException("No window detection profile for game: " + game);
+            var pids = new HashSet<uint>();
+            foreach (string alias in aliases)
+            {
+                foreach (Process process in Process.GetProcessesByName(alias))
+                {
+                    using (process) pids.Add((uint)process.Id);
+                }
+            }
+            if (pids.Count == 0) return Core.Overlay.GamePresence.Closed;
+            IntPtr foreground = GetForegroundWindow();
+            IntPtr found = IntPtr.Zero;
+            bool minimized = false;
+            bool enumerated = EnumWindows((handle, state) =>
+            {
+                GetWindowThreadProcessId(handle, out uint pid);
+                if (!pids.Contains(pid) || !IsWindowVisible(handle)) return true;
+                // This executable is shared by other Unreal games.
+                if (GetProcessName(pid).Equals("Client-Win64-Shipping", StringComparison.OrdinalIgnoreCase) &&
+                    !ContainsAnyNormalized(GetWindowTitle(handle), TitleAliases[game])) return true;
+                if (IsIconic(handle)) { minimized = true; return true; }
+                if (!TryGetClientBounds(handle, out Rectangle bounds) || bounds.Width < 320 || bounds.Height < 240)
+                    return true;
+                if (found == IntPtr.Zero || handle == foreground) found = handle;
+                return true;
+            }, IntPtr.Zero);
+            if (!enumerated) throw new InvalidOperationException("Unable to enumerate game windows.");
+            gameHandle = found;
+            if (found != IntPtr.Zero) return found == foreground
+                ? Core.Overlay.GamePresence.Foreground : Core.Overlay.GamePresence.Background;
+            return minimized ? Core.Overlay.GamePresence.Minimized : Core.Overlay.GamePresence.Starting;
+        }
+
         private sealed class Candidate
         {
             public IntPtr Handle;
