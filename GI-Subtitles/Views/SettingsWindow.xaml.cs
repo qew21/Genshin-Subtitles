@@ -2926,16 +2926,19 @@ namespace GI_Subtitles.Views
         }
 
         // Provide a method to manually close the window (e.g. when the program exits)
-        public void RealClose()
+        public void RealClose(bool disposeEngine = true)
         {
             REAL_CLOSE = true;
-            try
+            if (disposeEngine)
             {
-                engine.Dispose();
-            }
-            catch
-            {
+                try
+                {
+                    engine.Dispose();
+                }
+                catch
+                {
 
+                }
             }
             bitmap?.Dispose();
             bitmap = null;

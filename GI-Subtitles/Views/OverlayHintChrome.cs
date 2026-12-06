@@ -27,6 +27,7 @@ namespace GI_Subtitles.Views
         private readonly Window _window;
         private readonly TextBlock _text;
         private bool _shown;
+        private bool _closed;
 
         public OverlayHintChrome()
         {
@@ -69,11 +70,17 @@ namespace GI_Subtitles.Views
                 Content = hint,
                 Visibility = Visibility.Hidden
             };
+            _window.Closed += (sender, args) => _closed = true;
             _window.SourceInitialized += (sender, args) => ApplyClickThrough();
         }
 
         public void Show(string text, Rect screen)
         {
+            if (IsUnavailable)
+            {
+                return;
+            }
+
             _text.Text = text ?? string.Empty;
             // Recomputed per show so the hint follows the applied game's layout
             // and self-heals after resolution or screen-layout changes.
@@ -103,13 +110,31 @@ namespace GI_Subtitles.Views
 
         public void Hide()
         {
+            if (IsUnavailable || !_shown)
+            {
+                return;
+            }
+
             _window.Visibility = Visibility.Hidden;
         }
 
         public void Close()
         {
-            _window.Close();
+            if (_closed)
+            {
+                return;
+            }
+
+            _closed = true;
+            if (_shown && !_window.Dispatcher.HasShutdownStarted && !_window.Dispatcher.HasShutdownFinished)
+            {
+                _window.Close();
+            }
         }
+
+        private bool IsUnavailable => _closed ||
+            _window.Dispatcher.HasShutdownStarted ||
+            _window.Dispatcher.HasShutdownFinished;
 
         private void ApplyClickThrough()
         {

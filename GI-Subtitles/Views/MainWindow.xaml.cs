@@ -549,6 +549,12 @@ namespace GI_Subtitles.Views
             DragButton.LostMouseCapture += DragHandle_LostMouseCapture;
             _hintTimer.Tick += (sender, args) =>
             {
+                if (_recognitionClosing || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+                {
+                    _hintTimer.Stop();
+                    return;
+                }
+
                 _overlaySession.Tick();
                 TryStartBusyOcr();
                 ApplyHintChrome();
@@ -1308,6 +1314,10 @@ namespace GI_Subtitles.Views
 
         private void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
+            var app = System.Windows.Application.Current;
+            app.MainWindow = this;
+            app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+
             Stopwatch loadedStopwatch = debug ? Stopwatch.StartNew() : null;
             if (debug)
             {
@@ -6194,74 +6204,51 @@ namespace GI_Subtitles.Views
         }
 
 
-        private bool _shutdownWorkersCompleted;
-
-        private async void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+        private void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            if (!_shutdownWorkersCompleted)
+            if (_recognitionClosing)
             {
-                e.Cancel = true;
-                if (_recognitionClosing) return;
-                _recognitionClosing = true;
-                Logger.Log.Info("[Shutdown] Draining active capture and OCR work.");
-                try
-                {
-                    ++_recognitionEpoch;
-                    _gameWatch.Stop();
-                    OCRTimer.Stop();
-                    UITimer.Stop();
-                    _overlaySession.StopRecognition(clearDisplay: true);
-                    _forceRefreshPending = false;
-                    StopAudio();
-                    ApplyPairOverlay();
-
-                    // Awaiting on the dispatcher keeps the window responsive while the
-                    // capture lock and GPU readback finish on a background thread.
-                    try
-                    {
-                        await Task.Run(() =>
-                        {
-                            _dwmCapture.Dispose();
-#if BORDERLESS_CAPTURE_PREVIEW
-                            _borderlessCapture.Dispose();
-#endif
-                        });
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.Log.Error("Failed to release capture resources during shutdown.", ex);
-                    }
-
-                    while (_isOcrRunning || _autoRegionOcrInFlight || Interlocked.CompareExchange(ref OCR_TIMER, 0, 0) != 0)
-                    {
-                        await Task.Delay(25);
-                    }
-
-                    ResetExtraPathSamplingState();
-                }
-                catch (Exception ex)
-                {
-                    Logger.Log.Error("Failed while draining application workers during shutdown; continuing shutdown.", ex);
-                }
-                finally
-                {
-                    _shutdownWorkersCompleted = true;
-                }
-
-                Logger.Log.Info("[Shutdown] Worker drain finished; closing application windows.");
-                await Task.Yield();
-                System.Windows.Application.Current?.Shutdown();
                 return;
             }
 
             _recognitionClosing = true;
             ++_recognitionEpoch;
+            Logger.Log.Info("[Shutdown] Closing subtitle application.");
+            ScheduleForcedProcessExitFallback();
             RunShutdownStep("stop game watcher", () => _gameWatch.Stop());
-            RunShutdownStep("detach pipeline diagnostics", () => _pipelineDiagnostics.Observer = null);
-            RunShutdownStep("flush pipeline diagnostics", () => _pipelineLog?.Dispose());
             RunShutdownStep("stop OCR timer", () => OCRTimer.Stop());
             RunShutdownStep("stop UI timer", () => UITimer.Stop());
+            RunShutdownStep("stop hint timer", () => _hintTimer.Stop());
+            RunShutdownStep("stop refresh timer", () => _forceRefreshDebounceTimer.Stop());
+            if (notifyIcon != null)
+            {
+                RunShutdownStep("remove tray icon", () => notifyIcon.Visible = false);
+                RunShutdownStep("dispose tray icon", () => notifyIcon.Dispose());
+            }
+            notifyIcon = null;
+            RunShutdownStep("close hint overlay", () => _hintChrome.Close());
             RunShutdownStep("stop recognition", () => _overlaySession.StopRecognition());
+
+            RunShutdownStep("detach pipeline diagnostics", () => _pipelineDiagnostics.Observer = null);
+            RunShutdownStep("schedule pipeline diagnostics flush", () =>
+            {
+                var pipelineLog = _pipelineLog;
+                _pipelineLog = null;
+                if (pipelineLog != null)
+                {
+                    _ = Task.Run(() =>
+                    {
+                        try
+                        {
+                            pipelineLog.Dispose();
+                        }
+                        catch (Exception ex)
+                        {
+                            Logger.Log.Error("Failed to flush pipeline diagnostics during shutdown.", ex);
+                        }
+                    });
+                }
+            });
             if (debug)
             {
                 RunShutdownStep("detach dispatcher diagnostics", () =>
@@ -6276,20 +6263,68 @@ namespace GI_Subtitles.Views
             RunShutdownStep("stop diagnostics timer", () => _debugSamplingStatsTimer.Stop());
             RunShutdownStep("dispose process monitor", () => _debugSamplingProcess?.Dispose());
             _debugSamplingProcess = null;
-            RunShutdownStep("stop hint timer", () => _hintTimer.Stop());
-            RunShutdownStep("close hint overlay", () => _hintChrome.Close());
             if (_escHotkeyRegistered)
             {
                 RunShutdownStep("unregister adjust hotkey", () =>
                     UnregisterHotKey(new WindowInteropHelper(this).Handle, HotkeyIdAdjustEsc));
                 _escHotkeyRegistered = false;
             }
-            RunShutdownStep("dispose pair buffers", () => DisposePairBuffers());
-            RunShutdownStep("dispose tray icon", () => notifyIcon?.Dispose());
-            notifyIcon = null;
+            if (!_isOcrRunning && !_autoRegionOcrInFlight && Volatile.Read(ref OCR_TIMER) == 0)
+            {
+                RunShutdownStep("dispose pair buffers", () => DisposePairBuffers());
+                RunShutdownStep("reset extra path sampling state", () => ResetExtraPathSamplingState());
+                ScheduleCaptureResourceDisposal();
+            }
+            else
+            {
+                Logger.Log.Info("[Shutdown] Leaving active capture and OCR resources for process teardown.");
+            }
             RunShutdownStep("unregister settings hotkeys", () => data?.UnregisterAllHotkeys());
-            RunShutdownStep("close settings window", () => data?.RealClose());
+            RunShutdownStep("close settings window", () => data?.RealClose(disposeEngine: false));
             Logger.Log.Info("[Shutdown] Main window cleanup completed.");
+        }
+
+        private void ScheduleCaptureResourceDisposal()
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    _dwmCapture.Dispose();
+#if BORDERLESS_CAPTURE_PREVIEW
+                    _borderlessCapture.Dispose();
+#endif
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log.Error("Failed to release capture resources during shutdown.", ex);
+                }
+            });
+        }
+
+        private static void ScheduleForcedProcessExitFallback()
+        {
+            Process currentProcess = Process.GetCurrentProcess();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                    if (!currentProcess.HasExited)
+                    {
+                        Logger.Log.Warn("[Shutdown] Process is still alive after 1 second; forcing process termination.");
+                        currentProcess.Kill();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log.Error("Failed to force process termination after shutdown timeout.", ex);
+                }
+                finally
+                {
+                    currentProcess.Dispose();
+                }
+            });
         }
 
         private static void RunShutdownStep(string name, Action cleanup)
@@ -6841,6 +6876,12 @@ namespace GI_Subtitles.Views
 
         private void EnsureChromeTimer()
         {
+            if (_recognitionClosing || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            {
+                _hintTimer.Stop();
+                return;
+            }
+
             if (_overlaySession.HintVisible || _overlaySession.PreviewOutlines.Count > 0)
             {
                 _hintTimer.Start();
@@ -7312,6 +7353,11 @@ namespace GI_Subtitles.Views
 
         private void ApplyHintChrome()
         {
+            if (_recognitionClosing || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            {
+                return;
+            }
+
             if (_overlaySession.HintVisible)
             {
                 _hintChrome.Show(ResolveHintText(), ResolveHintScreen());
@@ -8263,7 +8309,7 @@ namespace GI_Subtitles.Views
                     "Tray_UpdateInstalling", "Version {0} verified; preparing installation",
                     manifest.Version);
                 StartUpdateInstallerCoordinator(msi);
-                Close();
+                System.Windows.Application.Current.Shutdown();
             }
             catch (Exception ex)
             {

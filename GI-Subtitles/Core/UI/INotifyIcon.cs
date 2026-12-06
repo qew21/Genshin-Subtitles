@@ -102,32 +102,14 @@ namespace GI_Subtitles.Core.UI
                 return;
             }
 
-            Action requestExit = () =>
+            // Let WinForms finish processing the menu click before disposing the tray icon.
+            app.Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (app.Dispatcher.HasShutdownStarted || app.Dispatcher.HasShutdownFinished)
+                if (!app.Dispatcher.HasShutdownStarted && !app.Dispatcher.HasShutdownFinished)
                 {
-                    return;
-                }
-
-                Window mainWindow = app.MainWindow;
-                if (mainWindow == null)
-                {
-                    Logger.Log.Warn("Tray exit found no main window; shutting down the application directly.");
                     app.Shutdown();
-                    return;
                 }
-
-                mainWindow.Close();
-            };
-
-            if (app.Dispatcher.CheckAccess())
-            {
-                requestExit();
-            }
-            else
-            {
-                app.Dispatcher.BeginInvoke(requestExit);
-            }
+            }));
         }
 
         private string GetLocalizedString(string resourceKey, string fallback)
