@@ -508,6 +508,7 @@ namespace GI_Subtitles.Views
             _genshinVoiceFileResolver = new LocalVoiceFileResolver(dataDir, "Genshin");
             Task.Run(() => CleanupOldAudioTempFiles());
             InitializeComponent();
+            Closing += MainWindow_Closing;
             ApplySubtitleBackgroundSetting();
             ApplySubtitleOutlineSetting();
             DragButton.RenderTransform = _dragHandleRenderTransform;
@@ -6202,69 +6203,105 @@ namespace GI_Subtitles.Views
                 e.Cancel = true;
                 if (_recognitionClosing) return;
                 _recognitionClosing = true;
-                ++_recognitionEpoch;
-                _gameWatch.Stop();
-                OCRTimer.Stop();
-                UITimer.Stop();
-                _overlaySession.StopRecognition(clearDisplay: true);
-                _forceRefreshPending = false;
-                StopAudio();
-                ApplyPairOverlay();
+                Logger.Log.Info("[Shutdown] Draining active capture and OCR work.");
                 try
                 {
+                    ++_recognitionEpoch;
+                    _gameWatch.Stop();
+                    OCRTimer.Stop();
+                    UITimer.Stop();
+                    _overlaySession.StopRecognition(clearDisplay: true);
+                    _forceRefreshPending = false;
+                    StopAudio();
+                    ApplyPairOverlay();
+
                     // Awaiting on the dispatcher keeps the window responsive while the
                     // capture lock and GPU readback finish on a background thread.
-                    await Task.Run(() =>
+                    try
                     {
-                        _dwmCapture.Dispose();
+                        await Task.Run(() =>
+                        {
+                            _dwmCapture.Dispose();
 #if BORDERLESS_CAPTURE_PREVIEW
-                        _borderlessCapture.Dispose();
+                            _borderlessCapture.Dispose();
 #endif
-                    });
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Log.Error("Failed to release capture resources during shutdown.", ex);
+                    }
+
+                    while (_isOcrRunning || _autoRegionOcrInFlight || Interlocked.CompareExchange(ref OCR_TIMER, 0, 0) != 0)
+                    {
+                        await Task.Delay(25);
+                    }
+
+                    ResetExtraPathSamplingState();
                 }
                 catch (Exception ex)
                 {
-                    Logger.Log.Error("Failed to release capture resources during shutdown.", ex);
+                    Logger.Log.Error("Failed while draining application workers during shutdown; continuing shutdown.", ex);
                 }
-                while (_isOcrRunning || _autoRegionOcrInFlight || Interlocked.CompareExchange(ref OCR_TIMER, 0, 0) != 0)
-                    await Task.Delay(25);
-                ResetExtraPathSamplingState();
-                _shutdownWorkersCompleted = true;
+                finally
+                {
+                    _shutdownWorkersCompleted = true;
+                }
+
+                Logger.Log.Info("[Shutdown] Worker drain finished; closing application windows.");
                 await Task.Yield();
-                System.Windows.Application.Current.Shutdown();
+                System.Windows.Application.Current?.Shutdown();
                 return;
             }
+
             _recognitionClosing = true;
             ++_recognitionEpoch;
-            _gameWatch.Stop();
-            _pipelineDiagnostics.Observer = null;
-            _pipelineLog?.Dispose();
-            OCRTimer.Stop();
-            UITimer.Stop();
-            _overlaySession.StopRecognition();
+            RunShutdownStep("stop game watcher", () => _gameWatch.Stop());
+            RunShutdownStep("detach pipeline diagnostics", () => _pipelineDiagnostics.Observer = null);
+            RunShutdownStep("flush pipeline diagnostics", () => _pipelineLog?.Dispose());
+            RunShutdownStep("stop OCR timer", () => OCRTimer.Stop());
+            RunShutdownStep("stop UI timer", () => UITimer.Stop());
+            RunShutdownStep("stop recognition", () => _overlaySession.StopRecognition());
             if (debug)
             {
-                Dispatcher.Hooks.OperationStarted -= OnDispatcherOperationStarted;
-                Dispatcher.Hooks.OperationCompleted -= OnDispatcherOperationCompleted;
-                Dispatcher.Hooks.OperationAborted -= OnDispatcherOperationAborted;
+                RunShutdownStep("detach dispatcher diagnostics", () =>
+                {
+                    Dispatcher.Hooks.OperationStarted -= OnDispatcherOperationStarted;
+                    Dispatcher.Hooks.OperationCompleted -= OnDispatcherOperationCompleted;
+                    Dispatcher.Hooks.OperationAborted -= OnDispatcherOperationAborted;
+                });
             }
-            StopAudio();
-            _dragHandleTimer.Stop();
-            _debugSamplingStatsTimer.Stop();
-            _debugSamplingProcess?.Dispose();
+            RunShutdownStep("stop audio", () => StopAudio());
+            RunShutdownStep("stop drag timer", () => _dragHandleTimer.Stop());
+            RunShutdownStep("stop diagnostics timer", () => _debugSamplingStatsTimer.Stop());
+            RunShutdownStep("dispose process monitor", () => _debugSamplingProcess?.Dispose());
             _debugSamplingProcess = null;
-            _hintTimer.Stop();
-            _hintChrome.Close();
+            RunShutdownStep("stop hint timer", () => _hintTimer.Stop());
+            RunShutdownStep("close hint overlay", () => _hintChrome.Close());
             if (_escHotkeyRegistered)
             {
-                UnregisterHotKey(new WindowInteropHelper(this).Handle, HotkeyIdAdjustEsc);
+                RunShutdownStep("unregister adjust hotkey", () =>
+                    UnregisterHotKey(new WindowInteropHelper(this).Handle, HotkeyIdAdjustEsc));
                 _escHotkeyRegistered = false;
             }
-            DisposePairBuffers();
-            notifyIcon.Dispose();
+            RunShutdownStep("dispose pair buffers", () => DisposePairBuffers());
+            RunShutdownStep("dispose tray icon", () => notifyIcon?.Dispose());
             notifyIcon = null;
-            data.UnregisterAllHotkeys();
-            data.RealClose();
+            RunShutdownStep("unregister settings hotkeys", () => data?.UnregisterAllHotkeys());
+            RunShutdownStep("close settings window", () => data?.RealClose());
+            Logger.Log.Info("[Shutdown] Main window cleanup completed.");
+        }
+
+        private static void RunShutdownStep(string name, Action cleanup)
+        {
+            try
+            {
+                cleanup();
+            }
+            catch (Exception ex)
+            {
+                Logger.Log.Error($"Shutdown cleanup step '{name}' failed.", ex);
+            }
         }
 
         private void OnDispatcherOperationStarted(object sender, DispatcherHookEventArgs e)

@@ -71,7 +71,7 @@ namespace GI_Subtitles.Core.UI
             {
                 data?.OpenSettings();
             };
-            exitItem.Click += (sender, e) => System.Windows.Application.Current.MainWindow.Close();
+            exitItem.Click += RequestExitFromTray;
             contextMenuStrip.Items.Add(versionItem);
             contextMenuStrip.Items.Add(availableUpdateItem);
             contextMenuStrip.Items.Add(new ToolStripSeparator());
@@ -91,6 +91,43 @@ namespace GI_Subtitles.Core.UI
             };
             SetAutoStart(AutoStart);
             return notifyIcon;
+        }
+
+        private void RequestExitFromTray(object sender, EventArgs e)
+        {
+            System.Windows.Application app = System.Windows.Application.Current;
+            if (app == null)
+            {
+                Logger.Log.Error("Tray exit was requested after the WPF application became unavailable.");
+                return;
+            }
+
+            Action requestExit = () =>
+            {
+                if (app.Dispatcher.HasShutdownStarted || app.Dispatcher.HasShutdownFinished)
+                {
+                    return;
+                }
+
+                Window mainWindow = app.MainWindow;
+                if (mainWindow == null)
+                {
+                    Logger.Log.Warn("Tray exit found no main window; shutting down the application directly.");
+                    app.Shutdown();
+                    return;
+                }
+
+                mainWindow.Close();
+            };
+
+            if (app.Dispatcher.CheckAccess())
+            {
+                requestExit();
+            }
+            else
+            {
+                app.Dispatcher.BeginInvoke(requestExit);
+            }
         }
 
         private string GetLocalizedString(string resourceKey, string fallback)
@@ -725,27 +762,27 @@ namespace GI_Subtitles.Core.UI
         {
             AutoStart = autoStart;
             string appPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-            RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
-
-            if (key == null)
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
             {
-                Logger.Log.Error("Failed to open registry key");
-            }
-
-            string existingValue = (string)key.GetValue(Process.GetCurrentProcess().ProcessName, null);
-            if (autoStart)
-            {
-                if (existingValue != appPath)
+                if (key == null)
                 {
-                    key.SetValue(Process.GetCurrentProcess().ProcessName, appPath);
-                    Logger.Log.Info("Startup item added successfully!");
+                    Logger.Log.Error("Failed to open registry key for the current user's startup entries.");
+                    return;
                 }
-            }
-            else
-            {
-                if (existingValue != null)
+
+                string processName = Process.GetCurrentProcess().ProcessName;
+                string existingValue = (string)key.GetValue(processName, null);
+                if (autoStart)
                 {
-                    key.DeleteValue(Process.GetCurrentProcess().ProcessName, false);
+                    if (existingValue != appPath)
+                    {
+                        key.SetValue(processName, appPath);
+                        Logger.Log.Info("Startup item added successfully!");
+                    }
+                }
+                else if (existingValue != null)
+                {
+                    key.DeleteValue(processName, false);
                     Logger.Log.Info("Startup item removed!");
                 }
             }
