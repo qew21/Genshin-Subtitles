@@ -11,7 +11,12 @@ on:
         required: true
         type: string
       publish:
-        description: Create GitHub Release and deploy to website
+        description: Create GitHub Release; stable releases are deployed to the website
+        required: true
+        default: false
+        type: boolean
+      prerelease:
+        description: Mark the GitHub Release as a pre-release and skip website deployment
         required: true
         default: false
         type: boolean
@@ -24,6 +29,7 @@ env:
   BUILD_CONFIGURATION: Release
   BUILD_PLATFORM: x64
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  MANUAL_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
 
 jobs:
   release:
@@ -40,8 +46,7 @@ jobs:
         id: release-channel
         shell: pwsh
         run: |
-          # 1.6.14 is a pre-release with an intentionally unsuffixed tag.
-          $prerelease = $env:RELEASE_TAG -eq '1.6.14' -or $env:RELEASE_TAG.Contains('-')
+          $prerelease = $env:MANUAL_PRERELEASE -eq 'true' -or $env:RELEASE_TAG.Contains('-')
           "prerelease=$($prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - uses: microsoft/setup-msbuild@v2
