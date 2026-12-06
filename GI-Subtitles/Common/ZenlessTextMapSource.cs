@@ -16,7 +16,6 @@ namespace GI_Subtitles.Common
     /// </summary>
     public static class ZenlessTextMapSource
     {
-        private const int PageSize = 50;
         private static readonly Regex TextMapFilePattern = new Regex(
             @"^TextMap(?<language>_[A-Za-z]{2,3})?(?<layer>Overwrite)?(?:_(?<part>\d+))?TemplateTb\.json$",
             RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -135,60 +134,26 @@ namespace GI_Subtitles.Common
             Uri fileListUri,
             CancellationToken cancellationToken)
         {
-            var result = new List<JObject>();
-            var requestedPages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var requestedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            for (int page = 1; ; page++)
+            // Gitea's contents endpoint returns the whole directory in one response.
+            using (var request = new HttpRequestMessage(HttpMethod.Get, fileListUri))
+            using (HttpResponseMessage response = await client.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
             {
-                Uri pageUri = AddPage(fileListUri, page);
-                if (!requestedPages.Add(pageUri.AbsoluteUri))
+                response.EnsureSuccessStatusCode();
+                string json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                var entries = JArray.Parse(json).OfType<JObject>().ToList();
+                var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (JObject entry in entries)
                 {
-                    throw new InvalidOperationException("The Zenless repository returned a repeated page.");
-                }
-
-                using (var request = new HttpRequestMessage(HttpMethod.Get, pageUri))
-                using (HttpResponseMessage response = await client.SendAsync(
-                    request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
-                {
-                    response.EnsureSuccessStatusCode();
-                    string json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    JArray entries = JArray.Parse(json);
-                    List<JObject> pageEntries = entries.OfType<JObject>().ToList();
-                    foreach (JObject entry in pageEntries)
+                    string path = entry.Value<string>("path");
+                    if (!string.IsNullOrWhiteSpace(path) && !paths.Add(path))
                     {
-                        string path = entry.Value<string>("path");
-                        if (!string.IsNullOrWhiteSpace(path) && !requestedPaths.Add(path))
-                        {
-                            throw new InvalidOperationException(
-                                $"The Zenless repository returned a duplicate TextMap path: {path}.");
-                        }
-                    }
-                    result.AddRange(pageEntries);
-                    if (pageEntries.Count < PageSize)
-                    {
-                        break;
+                        throw new InvalidOperationException(
+                            $"The Zenless repository returned a duplicate TextMap path: {path}.");
                     }
                 }
+                return entries;
             }
-
-            return result;
-        }
-
-        private static Uri AddPage(Uri baseUri, int page)
-        {
-            var builder = new UriBuilder(baseUri);
-            List<string> parameters = builder.Query
-                .TrimStart('?')
-                .Split(new[] { '&' }, StringSplitOptions.RemoveEmptyEntries)
-                .Where(parameter =>
-                    !parameter.StartsWith("page=", StringComparison.OrdinalIgnoreCase) &&
-                    !parameter.StartsWith("limit=", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            parameters.Add("limit=" + PageSize.ToString(CultureInfo.InvariantCulture));
-            parameters.Add("page=" + page.ToString(CultureInfo.InvariantCulture));
-            builder.Query = string.Join("&", parameters);
-            return builder.Uri;
         }
 
         private static bool IsTextMapPath(string path, string name)

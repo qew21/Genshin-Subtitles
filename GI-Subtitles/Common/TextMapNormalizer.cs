@@ -34,7 +34,7 @@ namespace GI_Subtitles.Common
             {
                 using (var inputStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var streamReader = new StreamReader(inputStream, Encoding.UTF8, true, 8192))
-                using (var jsonReader = new JsonTextReader(streamReader))
+                using (var jsonReader = new JsonTextReader(streamReader) { DateParseHandling = DateParseHandling.None })
                 {
                     if (!jsonReader.Read())
                     {
@@ -43,6 +43,14 @@ namespace GI_Subtitles.Common
 
                     if (jsonReader.TokenType == JsonToken.StartObject)
                     {
+                        var ids = new HashSet<string>(StringComparer.Ordinal);
+                        ReadObjectRecords(jsonReader, (id, content) =>
+                        {
+                            if (!ids.Add(id))
+                            {
+                                throw new InvalidDataException($"Duplicate TextMap Id: {id}");
+                            }
+                        });
                         return false;
                     }
 
@@ -106,6 +114,7 @@ namespace GI_Subtitles.Common
                             throw new InvalidDataException("The TextMap array is incomplete.");
                         }
 
+                        ReadEndOfDocument(jsonReader);
                         jsonWriter.WriteEndObject();
                     }
                 }
@@ -180,7 +189,7 @@ namespace GI_Subtitles.Common
         {
             using (var inputStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var streamReader = new StreamReader(inputStream, Encoding.UTF8, true, 8192))
-            using (var jsonReader = new JsonTextReader(streamReader))
+            using (var jsonReader = new JsonTextReader(streamReader) { DateParseHandling = DateParseHandling.None })
             {
                 if (!jsonReader.Read())
                 {
@@ -210,36 +219,56 @@ namespace GI_Subtitles.Common
                     {
                         throw new InvalidDataException("The TextMap array is incomplete.");
                     }
+                    ReadEndOfDocument(jsonReader);
                     return;
                 }
 
                 if (jsonReader.TokenType == JsonToken.StartObject)
                 {
-                    while (jsonReader.Read() && jsonReader.TokenType != JsonToken.EndObject)
-                    {
-                        if (jsonReader.TokenType == JsonToken.Comment) continue;
-                        if (jsonReader.TokenType != JsonToken.PropertyName)
-                        {
-                            throw new InvalidDataException(
-                                $"Expected a TextMap property but found {jsonReader.TokenType}.");
-                        }
-
-                        string id = (string)jsonReader.Value;
-                        if (!jsonReader.Read())
-                        {
-                            throw new InvalidDataException("The TextMap object is incomplete.");
-                        }
-                        AddRecord(id, JToken.Load(jsonReader), destination, overwriteExisting);
-                    }
-
-                    if (jsonReader.TokenType != JsonToken.EndObject)
-                    {
-                        throw new InvalidDataException("The TextMap object is incomplete.");
-                    }
+                    ReadObjectRecords(jsonReader, (id, content) =>
+                        StoreRecord(id, content, destination, overwriteExisting));
                     return;
                 }
 
                 throw new InvalidDataException($"Unsupported TextMap root token: {jsonReader.TokenType}.");
+            }
+        }
+
+        private static void ReadObjectRecords(JsonTextReader reader, Action<string, string> onRecord)
+        {
+            while (reader.Read() && reader.TokenType != JsonToken.EndObject)
+            {
+                if (reader.TokenType == JsonToken.Comment) continue;
+                if (reader.TokenType != JsonToken.PropertyName)
+                {
+                    throw new InvalidDataException($"Expected a TextMap property but found {reader.TokenType}.");
+                }
+
+                string id = (string)reader.Value;
+                do
+                {
+                    if (!reader.Read()) throw new InvalidDataException("The TextMap object is incomplete.");
+                } while (reader.TokenType == JsonToken.Comment);
+
+                ValidateRecord(id, reader.TokenType == JsonToken.String);
+                onRecord(id, (string)reader.Value);
+            }
+
+            if (reader.TokenType != JsonToken.EndObject)
+            {
+                throw new InvalidDataException("The TextMap object is incomplete.");
+            }
+            ReadEndOfDocument(reader);
+        }
+
+        private static void ReadEndOfDocument(JsonTextReader reader)
+        {
+            while (reader.Read())
+            {
+                if (reader.TokenType != JsonToken.Comment)
+                {
+                    throw new InvalidDataException("Unexpected content after the TextMap.");
+                }
             }
         }
 
@@ -249,16 +278,25 @@ namespace GI_Subtitles.Common
             IDictionary<string, string> destination,
             bool overwriteExisting)
         {
+            ValidateRecord(id, contentToken?.Type == JTokenType.String);
+            StoreRecord(id, contentToken.Value<string>(), destination, overwriteExisting);
+        }
+
+        private static void ValidateRecord(string id, bool hasStringContent)
+        {
             if (string.IsNullOrEmpty(id))
             {
                 throw new InvalidDataException("A TextMap record has a missing or invalid Id.");
             }
-            if (contentToken?.Type != JTokenType.String)
+            if (!hasStringContent)
             {
                 throw new InvalidDataException($"TextMap record '{id}' has missing or invalid Content.");
             }
+        }
 
-            string content = contentToken.Value<string>();
+        private static void StoreRecord(
+            string id, string content, IDictionary<string, string> destination, bool overwriteExisting)
+        {
             if (overwriteExisting)
             {
                 destination[id] = content;

@@ -1089,8 +1089,8 @@ namespace GI_Subtitles.Views
                 // corrupted shape without overwriting legitimate custom repos.
                 _currentGameConfig.RepoUrl = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/refs/main/logs_tree/?format=json&offset=0&ref_type=HEADS";
                 _currentGameConfig.RepoType = "GitLab";
-                _currentGameConfig.InputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
-                _currentGameConfig.OutputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
+                _currentGameConfig.InputUrlTemplate = GameConfigStore.StarRailLegacyTextMapUrlTemplate;
+                _currentGameConfig.OutputUrlTemplate = GameConfigStore.StarRailLegacyTextMapUrlTemplate;
                 _currentGameConfig.MediumUrlTemplate = null;
                 _currentGameConfig.TextMapFileListUrl = GameConfigStore.StarRailTextMapFileListUrl;
                 _currentGameConfig.TextMapFileUrlTemplate = GameConfigStore.StarRailTextMapFileUrlTemplate;
@@ -1188,8 +1188,8 @@ namespace GI_Subtitles.Views
                 case "StarRail":
                     config.RepoUrl = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/refs/main/logs_tree/?format=json&offset=0&ref_type=HEADS";
                     config.RepoType = "GitLab";
-                    config.InputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
-                    config.OutputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
+                    config.InputUrlTemplate = GameConfigStore.StarRailLegacyTextMapUrlTemplate;
+                    config.OutputUrlTemplate = GameConfigStore.StarRailLegacyTextMapUrlTemplate;
                     config.TextMapFileListUrl = GameConfigStore.StarRailTextMapFileListUrl;
                     config.TextMapFileUrlTemplate = GameConfigStore.StarRailTextMapFileUrlTemplate;
                     config.LanguageMapping["KR"] = "KR";
@@ -1197,8 +1197,8 @@ namespace GI_Subtitles.Views
                 case "Zenless":
                     config.RepoUrl = "https://git.mero.moe/dimbreath/ZenlessData";
                     config.RepoType = "ZenlessGitMero";
-                    config.InputUrlTemplate = "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json";
-                    config.OutputUrlTemplate = "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json";
+                    config.InputUrlTemplate = GameConfigStore.ZenlessLegacyTextMapUrlTemplate;
+                    config.OutputUrlTemplate = GameConfigStore.ZenlessLegacyTextMapUrlTemplate;
                     config.TextMapFileListUrl = GameConfigStore.ZenlessTextMapFileListUrl;
                     config.TextMapFileUrlTemplate = GameConfigStore.ZenlessTextMapFileUrlTemplate;
                     config.LanguageMapping = GameConfigStore.CreateZenlessLanguageMapping();

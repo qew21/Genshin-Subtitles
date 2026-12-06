@@ -26,10 +26,15 @@ namespace GI_Subtitles.Models
             "https://gitlab.com/api/v4/projects/Dimbreath%2Fturnbasedgamedata/repository/tree?path=TextMap&ref=main&per_page=100";
         public const string StarRailTextMapFileUrlTemplate =
             "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/{Path}?inline=false";
+        public const string StarRailLegacyTextMapUrlTemplate =
+            "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
         public const string ZenlessTextMapFileListUrl =
-            "https://git.mero.moe/api/v1/repos/dimbreath/ZenlessData/contents/TextMap?ref=master&limit=100";
+            "https://git.mero.moe/api/v1/repos/dimbreath/ZenlessData/contents/TextMap?ref=master";
+        private const string LegacyZenlessTextMapFileListUrl = ZenlessTextMapFileListUrl + "&limit=100";
         public const string ZenlessTextMapFileUrlTemplate =
             "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/{Path}";
+        public const string ZenlessLegacyTextMapUrlTemplate =
+            "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json";
 
         public static bool HasBuiltInTraditionalChineseTextMap(string gameName)
         {
@@ -138,7 +143,7 @@ namespace GI_Subtitles.Models
         {
             if (!IsCompatibleCatalogMigration(
                     config,
-                    IsTurnBasedGameDataUrl,
+                    StarRailLegacyTextMapUrlTemplate,
                     StarRailTextMapFileListUrl,
                     StarRailTextMapFileUrlTemplate))
             {
@@ -168,9 +173,10 @@ namespace GI_Subtitles.Models
         {
             if (!IsCompatibleCatalogMigration(
                     config,
-                    IsZenlessDataUrl,
+                    ZenlessLegacyTextMapUrlTemplate,
                     ZenlessTextMapFileListUrl,
-                    ZenlessTextMapFileUrlTemplate))
+                    ZenlessTextMapFileUrlTemplate,
+                    LegacyZenlessTextMapFileListUrl))
             {
                 return false;
             }
@@ -181,7 +187,8 @@ namespace GI_Subtitles.Models
                 config.RepoType = "ZenlessGitMero";
                 changed = true;
             }
-            if (string.IsNullOrWhiteSpace(config.TextMapFileListUrl))
+            if (string.IsNullOrWhiteSpace(config.TextMapFileListUrl) ||
+                string.Equals(config.TextMapFileListUrl, LegacyZenlessTextMapFileListUrl, StringComparison.Ordinal))
             {
                 config.TextMapFileListUrl = ZenlessTextMapFileListUrl;
                 changed = true;
@@ -196,34 +203,31 @@ namespace GI_Subtitles.Models
 
         private static bool IsCompatibleCatalogMigration(
             GameConfig config,
-            Func<string, bool> isKnownSourceUrl,
+            string legacyDirectTemplate,
             string defaultFileListUrl,
-            string defaultFileUrlTemplate)
+            string defaultFileUrlTemplate,
+            string legacyFileListUrl = null)
         {
-            if (config == null || isKnownSourceUrl == null)
+            if (config == null)
             {
                 return false;
             }
 
-            bool hasKnownRepository = isKnownSourceUrl(config.RepoUrl) ||
-                                      isKnownSourceUrl(config.InputUrlTemplate) ||
-                                      isKnownSourceUrl(config.OutputUrlTemplate);
-            if (!hasKnownRepository)
+            bool hasDefaultInput = string.Equals(config.InputUrlTemplate, legacyDirectTemplate, StringComparison.Ordinal);
+            bool hasDefaultOutput = string.Equals(config.OutputUrlTemplate, legacyDirectTemplate, StringComparison.Ordinal);
+            if (!hasDefaultInput || !hasDefaultOutput)
             {
                 return false;
             }
 
-            bool hasCustomInput = !string.IsNullOrWhiteSpace(config.InputUrlTemplate) &&
-                                  !isKnownSourceUrl(config.InputUrlTemplate);
-            bool hasCustomOutput = !string.IsNullOrWhiteSpace(config.OutputUrlTemplate) &&
-                                   !isKnownSourceUrl(config.OutputUrlTemplate);
             bool hasCustomCatalog =
                 (!string.IsNullOrWhiteSpace(config.TextMapFileListUrl) &&
-                 !string.Equals(config.TextMapFileListUrl, defaultFileListUrl, StringComparison.OrdinalIgnoreCase)) ||
+                 !string.Equals(config.TextMapFileListUrl, defaultFileListUrl, StringComparison.Ordinal) &&
+                 !string.Equals(config.TextMapFileListUrl, legacyFileListUrl, StringComparison.Ordinal)) ||
                 (!string.IsNullOrWhiteSpace(config.TextMapFileUrlTemplate) &&
-                 !string.Equals(config.TextMapFileUrlTemplate, defaultFileUrlTemplate, StringComparison.OrdinalIgnoreCase));
+                 !string.Equals(config.TextMapFileUrlTemplate, defaultFileUrlTemplate, StringComparison.Ordinal));
 
-            return !hasCustomInput && !hasCustomOutput && !hasCustomCatalog;
+            return !hasCustomCatalog;
         }
 
         /// <summary>
@@ -349,31 +353,6 @@ namespace GI_Subtitles.Models
             }
 
             const string repositoryPath = "/Dimbreath/WutheringData";
-            return string.Equals(uri.AbsolutePath, repositoryPath, StringComparison.OrdinalIgnoreCase) ||
-                   uri.AbsolutePath.StartsWith(repositoryPath + "/", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static bool IsTurnBasedGameDataUrl(string url)
-        {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri) ||
-                !string.Equals(uri.Host, "gitlab.com", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            return uri.AbsolutePath.StartsWith(
-                "/Dimbreath/turnbasedgamedata/", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static bool IsZenlessDataUrl(string url)
-        {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri) ||
-                !string.Equals(uri.Host, "git.mero.moe", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            const string repositoryPath = "/dimbreath/ZenlessData";
             return string.Equals(uri.AbsolutePath, repositoryPath, StringComparison.OrdinalIgnoreCase) ||
                    uri.AbsolutePath.StartsWith(repositoryPath + "/", StringComparison.OrdinalIgnoreCase);
         }

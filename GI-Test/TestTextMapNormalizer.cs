@@ -28,7 +28,7 @@ namespace GI_Test
         [TestMethod]
         public void Dictionary_IsLeftUnchanged()
         {
-            const string json = "{\"line_1\":\"legacy\"}";
+            const string json = "{ \"line_1\": \"legacy\", \"date\": \"2026-12-06T00:00:00Z\" }\r\n";
             WithTempFile(
                 json,
                 path =>
@@ -36,6 +36,23 @@ namespace GI_Test
                     Assert.IsFalse(TextMapNormalizer.NormalizeIdContentArrayFile(path));
                     Assert.AreEqual(json, File.ReadAllText(path));
                 });
+        }
+
+        [TestMethod]
+        [DataRow("{\"id\":")]
+        [DataRow("{\"id\":18}")]
+        [DataRow("{\"id\":\"one\",\"id\":\"two\"}")]
+        [DataRow("{\"id\":\"valid\"}{}")]
+        [DataRow("[{\"Id\":\"id\",\"Content\":\"valid\"}]{}")]
+        public void InvalidDocument_IsRejectedWithoutRewritingTheFile(string json)
+        {
+            WithTempFile(json, path =>
+            {
+                Exception error = Assert.Throws<Exception>(() => TextMapNormalizer.NormalizeIdContentArrayFile(path));
+                Assert.IsTrue(error is InvalidDataException || error is JsonReaderException);
+                Assert.AreEqual(json, File.ReadAllText(path));
+                Assert.IsFalse(File.Exists(path + ".normalized"));
+            });
         }
 
         [TestMethod]

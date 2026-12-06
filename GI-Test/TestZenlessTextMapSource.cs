@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -7,6 +8,7 @@ using System.Threading.Tasks;
 using GI_Subtitles.Common;
 using GI_Subtitles.Models;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json.Linq;
 
 namespace GI_Test
 {
@@ -96,6 +98,34 @@ namespace GI_Test
                 async () => await DiscoverAsync(mainOnly, "_EN"));
         }
 
+        [TestMethod]
+        public async Task LargeContentsListing_IsReadWithOneUnpaginatedRequest()
+        {
+            var entries = new JArray(Enumerable.Range(0, 60).Select(index => new JObject
+            {
+                ["type"] = "file",
+                ["name"] = $"unrelated-{index}.json",
+                ["path"] = $"TextMap/unrelated-{index}.json"
+            }));
+            foreach (JToken entry in JArray.Parse(DirectoryListing))
+            {
+                entries.Add(entry);
+            }
+
+            var handler = new DirectoryListingHandler(entries.ToString());
+            using (var client = new HttpClient(handler))
+            {
+                var listUri = new Uri(GameConfigStore.ZenlessTextMapFileListUrl);
+                TextMapDownloadPlan plan = await ZenlessTextMapSource.DiscoverAsync(
+                    client, listUri, GameConfigStore.ZenlessTextMapFileUrlTemplate, "_EN");
+
+                Assert.AreEqual(2, plan.MainFiles.Count);
+                Assert.AreEqual(1, plan.OverlayFiles.Count);
+                Assert.AreEqual(1, handler.RequestCount);
+                Assert.AreEqual("?ref=master", handler.LastRequestUri.Query);
+            }
+        }
+
         private static async Task<TextMapDownloadPlan> DiscoverAsync(string listing, string language)
         {
             using (var client = new HttpClient(new DirectoryListingHandler(listing)))
@@ -121,6 +151,8 @@ namespace GI_Test
         private sealed class DirectoryListingHandler : HttpMessageHandler
         {
             private readonly string _json;
+            public int RequestCount { get; private set; }
+            public Uri LastRequestUri { get; private set; }
 
             public DirectoryListingHandler(string json)
             {
@@ -131,6 +163,8 @@ namespace GI_Test
                 HttpRequestMessage request,
                 CancellationToken cancellationToken)
             {
+                RequestCount++;
+                LastRequestUri = request.RequestUri;
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent(_json, Encoding.UTF8, "application/json")

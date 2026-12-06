@@ -179,6 +179,39 @@ namespace GI_Test
         }
 
         [TestMethod]
+        [DataRow("StarRail", "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/0123456789abcdef0123456789abcdef01234567/TextMap/TextMap{Language}.json?inline=false")]
+        [DataRow("StarRail", "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMapMain{Language}.json?inline=false")]
+        [DataRow("Zenless", "https://git.mero.moe/dimbreath/ZenlessData/raw/commit/0123456789abcdef0123456789abcdef01234567/TextMap/TextMap{Language}TemplateTb.json")]
+        [DataRow("Zenless", "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}OverwriteTemplateTb.json")]
+        public void CustomFilesInTheDefaultRepository_KeepTheirDirectUrls(string game, string customUrl)
+        {
+            string defaultUrl = game == "StarRail"
+                ? GameConfigStore.StarRailLegacyTextMapUrlTemplate
+                : GameConfigStore.ZenlessLegacyTextMapUrlTemplate;
+            var config = new GameConfig { InputUrlTemplate = defaultUrl, OutputUrlTemplate = customUrl };
+
+            Assert.IsFalse(GameConfigStore.MigrateKnownRepository(game, config));
+            Assert.IsNull(config.TextMapFileListUrl);
+            Assert.AreEqual(customUrl, config.OutputUrlTemplate);
+        }
+
+        [TestMethod]
+        public void ZenlessCatalogWithOldLimitQuery_IsMigrated()
+        {
+            var config = new GameConfig
+            {
+                InputUrlTemplate = GameConfigStore.ZenlessLegacyTextMapUrlTemplate,
+                OutputUrlTemplate = GameConfigStore.ZenlessLegacyTextMapUrlTemplate,
+                TextMapFileListUrl = GameConfigStore.ZenlessTextMapFileListUrl + "&limit=100",
+                TextMapFileUrlTemplate = GameConfigStore.ZenlessTextMapFileUrlTemplate
+            };
+
+            Assert.IsTrue(GameConfigStore.MigrateZenlessRepository(config));
+            Assert.AreEqual(GameConfigStore.ZenlessTextMapFileListUrl, config.TextMapFileListUrl);
+            Assert.IsFalse(GameConfigStore.MigrateZenlessRepository(config));
+        }
+
+        [TestMethod]
         public void ZenlessTraditionalChinese_UsesUpstreamFileName()
         {
             var config = new GameConfig
