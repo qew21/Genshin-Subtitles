@@ -28,7 +28,7 @@ namespace GI_Test
         [TestMethod]
         public void Dictionary_IsLeftUnchanged()
         {
-            const string json = "{\"line_1\":\"legacy\"}";
+            const string json = "{ \"line_1\": \"legacy\", \"date\": \"2026-12-06T00:00:00Z\" }\r\n";
             WithTempFile(
                 json,
                 path =>
@@ -36,6 +36,23 @@ namespace GI_Test
                     Assert.IsFalse(TextMapNormalizer.NormalizeIdContentArrayFile(path));
                     Assert.AreEqual(json, File.ReadAllText(path));
                 });
+        }
+
+        [TestMethod]
+        [DataRow("{\"id\":")]
+        [DataRow("{\"id\":18}")]
+        [DataRow("{\"id\":\"one\",\"id\":\"two\"}")]
+        [DataRow("{\"id\":\"valid\"}{}")]
+        [DataRow("[{\"Id\":\"id\",\"Content\":\"valid\"}]{}")]
+        public void InvalidDocument_IsRejectedWithoutRewritingTheFile(string json)
+        {
+            WithTempFile(json, path =>
+            {
+                Exception error = Assert.Throws<Exception>(() => TextMapNormalizer.NormalizeIdContentArrayFile(path));
+                Assert.IsTrue(error is InvalidDataException || error is JsonReaderException);
+                Assert.AreEqual(json, File.ReadAllText(path));
+                Assert.IsFalse(File.Exists(path + ".normalized"));
+            });
         }
 
         [TestMethod]
@@ -80,6 +97,33 @@ namespace GI_Test
                 Assert.AreEqual("restored", result["masked"]);
                 Assert.AreEqual("base", result["base"]);
                 Assert.AreEqual("latest", result["new"]);
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [TestMethod]
+        public void ObjectMapOverlay_ReplacesMatchingValuesAndPreservesSingleMapEntries()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            string primaryPath = Path.Combine(directory, "primary.json");
+            string overlayPath = Path.Combine(directory, "overlay.json");
+            try
+            {
+                File.WriteAllText(primaryPath, "{\"shared\":\"main\",\"only-main\":\"kept\"}");
+                File.WriteAllText(overlayPath, "{\"shared\":\"overwrite\",\"only-overlay\":\"added\"}");
+
+                TextMapNormalizer.MergeIdContentArrayFiles(primaryPath, new[] { overlayPath });
+
+                var result = JsonConvert.DeserializeObject<Dictionary<string, string>>(
+                    File.ReadAllText(primaryPath));
+                Assert.AreEqual(3, result.Count);
+                Assert.AreEqual("overwrite", result["shared"]);
+                Assert.AreEqual("kept", result["only-main"]);
+                Assert.AreEqual("added", result["only-overlay"]);
             }
             finally
             {

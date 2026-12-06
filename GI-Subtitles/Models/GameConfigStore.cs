@@ -22,6 +22,19 @@ namespace GI_Subtitles.Models
             "https://gitlab.com/api/v4/projects/Dimbreath%2Fanimegamedata2/repository/tree?path=TextMap&ref=main&per_page=100";
         public const string GenshinTextMapFileUrlTemplate =
             "https://gitlab.com/Dimbreath/animegamedata2/-/raw/main/{Path}?inline=false";
+        public const string StarRailTextMapFileListUrl =
+            "https://gitlab.com/api/v4/projects/Dimbreath%2Fturnbasedgamedata/repository/tree?path=TextMap&ref=main&per_page=100";
+        public const string StarRailTextMapFileUrlTemplate =
+            "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/{Path}?inline=false";
+        public const string StarRailLegacyTextMapUrlTemplate =
+            "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
+        public const string ZenlessTextMapFileListUrl =
+            "https://git.mero.moe/api/v1/repos/dimbreath/ZenlessData/contents/TextMap?ref=master";
+        private const string LegacyZenlessTextMapFileListUrl = ZenlessTextMapFileListUrl + "&limit=100";
+        public const string ZenlessTextMapFileUrlTemplate =
+            "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/{Path}";
+        public const string ZenlessLegacyTextMapUrlTemplate =
+            "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json";
 
         public static bool HasBuiltInTraditionalChineseTextMap(string gameName)
         {
@@ -126,6 +139,97 @@ namespace GI_Subtitles.Models
             return changed;
         }
 
+        public static bool MigrateStarRailRepository(GameConfig config)
+        {
+            if (!IsCompatibleCatalogMigration(
+                    config,
+                    StarRailLegacyTextMapUrlTemplate,
+                    StarRailTextMapFileListUrl,
+                    StarRailTextMapFileUrlTemplate))
+            {
+                return false;
+            }
+
+            bool changed = false;
+            if (string.IsNullOrWhiteSpace(config.RepoType))
+            {
+                config.RepoType = "GitLab";
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(config.TextMapFileListUrl))
+            {
+                config.TextMapFileListUrl = StarRailTextMapFileListUrl;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(config.TextMapFileUrlTemplate))
+            {
+                config.TextMapFileUrlTemplate = StarRailTextMapFileUrlTemplate;
+                changed = true;
+            }
+            return changed;
+        }
+
+        public static bool MigrateZenlessRepository(GameConfig config)
+        {
+            if (!IsCompatibleCatalogMigration(
+                    config,
+                    ZenlessLegacyTextMapUrlTemplate,
+                    ZenlessTextMapFileListUrl,
+                    ZenlessTextMapFileUrlTemplate,
+                    LegacyZenlessTextMapFileListUrl))
+            {
+                return false;
+            }
+
+            bool changed = false;
+            if (string.IsNullOrWhiteSpace(config.RepoType))
+            {
+                config.RepoType = "ZenlessGitMero";
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(config.TextMapFileListUrl) ||
+                string.Equals(config.TextMapFileListUrl, LegacyZenlessTextMapFileListUrl, StringComparison.Ordinal))
+            {
+                config.TextMapFileListUrl = ZenlessTextMapFileListUrl;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(config.TextMapFileUrlTemplate))
+            {
+                config.TextMapFileUrlTemplate = ZenlessTextMapFileUrlTemplate;
+                changed = true;
+            }
+            return changed;
+        }
+
+        private static bool IsCompatibleCatalogMigration(
+            GameConfig config,
+            string legacyDirectTemplate,
+            string defaultFileListUrl,
+            string defaultFileUrlTemplate,
+            string legacyFileListUrl = null)
+        {
+            if (config == null)
+            {
+                return false;
+            }
+
+            bool hasDefaultInput = string.Equals(config.InputUrlTemplate, legacyDirectTemplate, StringComparison.Ordinal);
+            bool hasDefaultOutput = string.Equals(config.OutputUrlTemplate, legacyDirectTemplate, StringComparison.Ordinal);
+            if (!hasDefaultInput || !hasDefaultOutput)
+            {
+                return false;
+            }
+
+            bool hasCustomCatalog =
+                (!string.IsNullOrWhiteSpace(config.TextMapFileListUrl) &&
+                 !string.Equals(config.TextMapFileListUrl, defaultFileListUrl, StringComparison.Ordinal) &&
+                 !string.Equals(config.TextMapFileListUrl, legacyFileListUrl, StringComparison.Ordinal)) ||
+                (!string.IsNullOrWhiteSpace(config.TextMapFileUrlTemplate) &&
+                 !string.Equals(config.TextMapFileUrlTemplate, defaultFileUrlTemplate, StringComparison.Ordinal));
+
+            return !hasCustomCatalog;
+        }
+
         /// <summary>
         /// Migrates repository URLs that are known to have moved for a specific game.
         /// Custom repository URLs are left untouched.
@@ -134,6 +238,10 @@ namespace GI_Subtitles.Models
         {
             switch (gameName)
             {
+                case "StarRail":
+                    return MigrateStarRailRepository(config);
+                case "Zenless":
+                    return MigrateZenlessRepository(config);
                 case "Wuthering":
                     return MigrateWutheringRepository(config);
                 case "Endfield":

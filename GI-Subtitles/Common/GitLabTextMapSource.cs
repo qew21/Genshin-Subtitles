@@ -10,12 +10,6 @@ using Newtonsoft.Json.Linq;
 
 namespace GI_Subtitles.Common
 {
-    public sealed class TextMapDownloadPlan
-    {
-        public IReadOnlyList<Uri> MainFiles { get; internal set; }
-        public IReadOnlyList<Uri> MediumFiles { get; internal set; }
-    }
-
     /// <summary>
     /// Discovers single-file and numbered TextMap resources from a GitLab directory listing.
     /// Language and part count are resolved from the listing instead of being encoded in code.
@@ -41,7 +35,8 @@ namespace GI_Subtitles.Common
             Uri fileListUri,
             string fileUrlTemplate,
             string language,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            bool includeMediumFiles = true)
         {
             if (client == null) throw new ArgumentNullException(nameof(client));
             if (fileListUri == null) throw new ArgumentNullException(nameof(fileListUri));
@@ -85,13 +80,17 @@ namespace GI_Subtitles.Common
             }
 
             IReadOnlyList<Uri> mainFiles = BuildUris(
-                SelectCompleteFileSet(main, "main TextMap", language), fileUrlTemplate);
-            IReadOnlyList<Uri> mediumFiles = BuildUris(
-                SelectCompleteFileSet(medium, "Medium TextMap", language), fileUrlTemplate);
+                TextMapFileSetSelector.SelectCompleteFileSet(
+                    main, candidate => candidate.PartIndex, "main TextMap", language), fileUrlTemplate);
+            IReadOnlyList<Uri> mediumFiles = includeMediumFiles
+                ? BuildUris(TextMapFileSetSelector.SelectCompleteFileSet(
+                    medium, candidate => candidate.PartIndex, "Medium TextMap", language), fileUrlTemplate)
+                : Array.Empty<Uri>();
 
             return new TextMapDownloadPlan
             {
                 MainFiles = mainFiles,
+                OverlayFiles = Array.Empty<Uri>(),
                 MediumFiles = mediumFiles
             };
         }
@@ -250,47 +249,6 @@ namespace GI_Subtitles.Common
                 PartIndex = partIndex
             };
             return true;
-        }
-
-        private static List<Candidate> SelectCompleteFileSet(
-            List<Candidate> candidates,
-            string resourceName,
-            string language)
-        {
-            List<Candidate> parts = candidates
-                .Where(candidate => candidate.PartIndex.HasValue)
-                .OrderBy(candidate => candidate.PartIndex.Value)
-                .ToList();
-            if (parts.Count > 0)
-            {
-                for (int index = 0; index < parts.Count; index++)
-                {
-                    if (parts[index].PartIndex.Value != index)
-                    {
-                        throw new InvalidOperationException(
-                            $"The {resourceName} parts for {language} are incomplete or duplicated.");
-                    }
-                }
-
-                // Numbered parts take precedence if an old unsplit file remains in the directory.
-                return parts;
-            }
-
-            List<Candidate> singleFiles = candidates
-                .Where(candidate => !candidate.PartIndex.HasValue)
-                .ToList();
-            if (singleFiles.Count == 1)
-            {
-                return singleFiles;
-            }
-            if (singleFiles.Count > 1)
-            {
-                throw new InvalidOperationException(
-                    $"The {resourceName} files for {language} are ambiguous.");
-            }
-
-            throw new InvalidOperationException(
-                $"No {resourceName} files were found for {language}.");
         }
 
         private static IReadOnlyList<Uri> BuildUris(

@@ -115,6 +115,103 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void OfficialStarRailRepository_IsMigratedToLanguageCatalog()
+        {
+            var config = new GameConfig
+            {
+                RepoUrl = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/refs/main/logs_tree/?format=json",
+                RepoType = "GitLab",
+                InputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false",
+                OutputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false"
+            };
+
+            Assert.IsTrue(GameConfigStore.MigrateStarRailRepository(config));
+            Assert.AreEqual(GameConfigStore.StarRailTextMapFileListUrl, config.TextMapFileListUrl);
+            Assert.AreEqual(GameConfigStore.StarRailTextMapFileUrlTemplate, config.TextMapFileUrlTemplate);
+            Assert.IsFalse(GameConfigStore.MigrateStarRailRepository(config));
+        }
+
+        [TestMethod]
+        public void CustomStarRailLanguageFiles_AreNotReplacedByOfficialCatalog()
+        {
+            var config = new GameConfig
+            {
+                RepoUrl = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/refs/main/logs_tree/?format=json",
+                InputUrlTemplate = "https://example.com/custom-input-{Language}.json",
+                OutputUrlTemplate = "https://example.com/custom-output-{Language}.json"
+            };
+
+            Assert.IsFalse(GameConfigStore.MigrateStarRailRepository(config));
+            Assert.IsNull(config.TextMapFileListUrl);
+            Assert.AreEqual("https://example.com/custom-input-{Language}.json", config.InputUrlTemplate);
+        }
+
+        [TestMethod]
+        public void OfficialZenlessRepository_IsMigratedToLanguageCatalog()
+        {
+            var config = new GameConfig
+            {
+                RepoUrl = "https://git.mero.moe/dimbreath/ZenlessData",
+                RepoType = "ZenlessGitMero",
+                InputUrlTemplate = "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json",
+                OutputUrlTemplate = "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json"
+            };
+
+            Assert.IsTrue(GameConfigStore.MigrateZenlessRepository(config));
+            Assert.AreEqual(GameConfigStore.ZenlessTextMapFileListUrl, config.TextMapFileListUrl);
+            Assert.AreEqual(GameConfigStore.ZenlessTextMapFileUrlTemplate, config.TextMapFileUrlTemplate);
+            Assert.IsFalse(GameConfigStore.MigrateZenlessRepository(config));
+        }
+
+        [TestMethod]
+        public void CustomZenlessLanguageFiles_AreNotReplacedByOfficialCatalog()
+        {
+            var config = new GameConfig
+            {
+                RepoUrl = "https://git.mero.moe/dimbreath/ZenlessData",
+                InputUrlTemplate = "https://example.com/custom-input-{Language}.json",
+                OutputUrlTemplate = "https://example.com/custom-output-{Language}.json"
+            };
+
+            Assert.IsFalse(GameConfigStore.MigrateZenlessRepository(config));
+            Assert.IsNull(config.TextMapFileListUrl);
+            Assert.AreEqual("https://example.com/custom-output-{Language}.json", config.OutputUrlTemplate);
+        }
+
+        [TestMethod]
+        [DataRow("StarRail", "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/0123456789abcdef0123456789abcdef01234567/TextMap/TextMap{Language}.json?inline=false")]
+        [DataRow("StarRail", "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMapMain{Language}.json?inline=false")]
+        [DataRow("Zenless", "https://git.mero.moe/dimbreath/ZenlessData/raw/commit/0123456789abcdef0123456789abcdef01234567/TextMap/TextMap{Language}TemplateTb.json")]
+        [DataRow("Zenless", "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}OverwriteTemplateTb.json")]
+        public void CustomFilesInTheDefaultRepository_KeepTheirDirectUrls(string game, string customUrl)
+        {
+            string defaultUrl = game == "StarRail"
+                ? GameConfigStore.StarRailLegacyTextMapUrlTemplate
+                : GameConfigStore.ZenlessLegacyTextMapUrlTemplate;
+            var config = new GameConfig { InputUrlTemplate = defaultUrl, OutputUrlTemplate = customUrl };
+
+            Assert.IsFalse(GameConfigStore.MigrateKnownRepository(game, config));
+            Assert.IsNull(config.TextMapFileListUrl);
+            Assert.AreEqual(customUrl, config.OutputUrlTemplate);
+        }
+
+        [TestMethod]
+        public void ZenlessCatalogWithOldLimitQuery_IsMigrated()
+        {
+            var config = new GameConfig
+            {
+                InputUrlTemplate = GameConfigStore.ZenlessLegacyTextMapUrlTemplate,
+                OutputUrlTemplate = GameConfigStore.ZenlessLegacyTextMapUrlTemplate,
+                TextMapFileListUrl = GameConfigStore.ZenlessTextMapFileListUrl + "&limit=100",
+                TextMapFileUrlTemplate = GameConfigStore.ZenlessTextMapFileUrlTemplate
+            };
+
+            Assert.IsTrue(GameConfigStore.MigrateZenlessRepository(config));
+            Assert.AreEqual(GameConfigStore.ZenlessTextMapFileListUrl, config.TextMapFileListUrl);
+            Assert.IsFalse(GameConfigStore.MigrateZenlessRepository(config));
+        }
+
+        [TestMethod]
         public void ZenlessTraditionalChinese_UsesUpstreamFileName()
         {
             var config = new GameConfig
@@ -182,6 +279,42 @@ namespace GI_Test
                     Assert.AreEqual(GameConfigStore.EndfieldTextMapUrlTemplate, persisted.OutputUrlTemplate);
                     Assert.AreEqual("zh-CN", persisted.LanguageMapping["CHS"]);
                     Assert.AreEqual("pt-BR", persisted.LanguageMapping["PT"]);
+                });
+        }
+
+        [TestMethod]
+        public void LegacyStarRailCache_IsMigratedAndPersisted()
+        {
+            AssertLegacyCacheIsMigratedAndPersisted(
+                "StarRail",
+                new GameConfig
+                {
+                    RepoUrl = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/refs/main/logs_tree/?format=json",
+                    InputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false",
+                    OutputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false"
+                },
+                persisted =>
+                {
+                    Assert.AreEqual(GameConfigStore.StarRailTextMapFileListUrl, persisted.TextMapFileListUrl);
+                    Assert.AreEqual(GameConfigStore.StarRailTextMapFileUrlTemplate, persisted.TextMapFileUrlTemplate);
+                });
+        }
+
+        [TestMethod]
+        public void LegacyZenlessCache_IsMigratedAndPersisted()
+        {
+            AssertLegacyCacheIsMigratedAndPersisted(
+                "Zenless",
+                new GameConfig
+                {
+                    RepoUrl = "https://git.mero.moe/dimbreath/ZenlessData",
+                    InputUrlTemplate = "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json",
+                    OutputUrlTemplate = "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json"
+                },
+                persisted =>
+                {
+                    Assert.AreEqual(GameConfigStore.ZenlessTextMapFileListUrl, persisted.TextMapFileListUrl);
+                    Assert.AreEqual(GameConfigStore.ZenlessTextMapFileUrlTemplate, persisted.TextMapFileUrlTemplate);
                 });
         }
 

@@ -191,7 +191,10 @@
     <Compile Include="Core\Cache\LRUCache.cs" />
     <Compile Include="Common\OCRSummary.cs" />
     <Compile Include="Common\TextMapNormalizer.cs" />
+    <Compile Include="Common\TextMapDownloadPlan.cs" />
+    <Compile Include="Common\TextMapFileSetSelector.cs" />
     <Compile Include="Common\GitLabTextMapSource.cs" />
+    <Compile Include="Common\ZenlessTextMapSource.cs" />
     <Compile Include="Common\EndfieldTextMapSource.cs" />
     <Compile Include="Common\WutheringTextMapSource.cs" />
     <Compile Include="Core\Input\HotkeySettings.cs" />
