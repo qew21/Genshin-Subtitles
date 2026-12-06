@@ -1053,14 +1053,17 @@ namespace GI_Subtitles.Views
                 _currentGameConfig.LanguageMapping = new Dictionary<string, string>();
             }
 
+            bool isStarRailCatalog = IsStarRailCatalogConfig(_currentGameConfig);
+            bool hasStarRailKoreanMapping = _currentGameConfig.LanguageMapping.TryGetValue(
+                "KR", out string starRailKorean);
             if (gameName == "StarRail" &&
-                (!_currentGameConfig.LanguageMapping.TryGetValue("KR", out string starRailKorean) ||
-                 starRailKorean == "KR" || starRailKorean == "MainKR"))
+                (!hasStarRailKoreanMapping ||
+                 (isStarRailCatalog && starRailKorean != "KR") ||
+                 (!isStarRailCatalog && (starRailKorean == "KR" || starRailKorean == "MainKR"))))
             {
-                // The regular Korean TextMap is split upstream into KR_0 and
-                // KR_1. KR_0 is used as the displayed URL and KR_1 is merged by
-                // DownloadFileAsync. TextMapMainKR is a separate data set.
-                _currentGameConfig.LanguageMapping["KR"] = "KR_0";
+                // Catalog mode resolves all regular Korean parts by language code.
+                // Direct custom URLs retain the legacy KR_0 entry point.
+                _currentGameConfig.LanguageMapping["KR"] = isStarRailCatalog ? "KR" : "KR_0";
                 configChanged = true;
             }
             else if (gameName == "Zenless" &&
@@ -1089,6 +1092,9 @@ namespace GI_Subtitles.Views
                 _currentGameConfig.InputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
                 _currentGameConfig.OutputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
                 _currentGameConfig.MediumUrlTemplate = null;
+                _currentGameConfig.TextMapFileListUrl = GameConfigStore.StarRailTextMapFileListUrl;
+                _currentGameConfig.TextMapFileUrlTemplate = GameConfigStore.StarRailTextMapFileUrlTemplate;
+                _currentGameConfig.LanguageMapping["KR"] = "KR";
                 configChanged = true;
             }
 
@@ -1110,6 +1116,15 @@ namespace GI_Subtitles.Views
             return (config.RepoUrl?.IndexOf("animegamedata", StringComparison.OrdinalIgnoreCase) >= 0) ||
                    (config.InputUrlTemplate?.IndexOf("animegamedata", StringComparison.OrdinalIgnoreCase) >= 0) ||
                    (config.OutputUrlTemplate?.IndexOf("animegamedata", StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        private static bool IsStarRailCatalogConfig(GameConfig config)
+        {
+            return config != null &&
+                   (string.Equals(config.TextMapFileListUrl, GameConfigStore.StarRailTextMapFileListUrl,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    config.TextMapFileUrlTemplate?.IndexOf(
+                        "/Dimbreath/turnbasedgamedata/", StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
         private static bool IsDimbreathGenshinConfig(GameConfig config)
@@ -1175,13 +1190,17 @@ namespace GI_Subtitles.Views
                     config.RepoType = "GitLab";
                     config.InputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
                     config.OutputUrlTemplate = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMap{Language}.json?inline=false";
-                    config.LanguageMapping["KR"] = "KR_0";
+                    config.TextMapFileListUrl = GameConfigStore.StarRailTextMapFileListUrl;
+                    config.TextMapFileUrlTemplate = GameConfigStore.StarRailTextMapFileUrlTemplate;
+                    config.LanguageMapping["KR"] = "KR";
                     break;
                 case "Zenless":
                     config.RepoUrl = "https://git.mero.moe/dimbreath/ZenlessData";
                     config.RepoType = "ZenlessGitMero";
                     config.InputUrlTemplate = "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json";
                     config.OutputUrlTemplate = "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json";
+                    config.TextMapFileListUrl = GameConfigStore.ZenlessTextMapFileListUrl;
+                    config.TextMapFileUrlTemplate = GameConfigStore.ZenlessTextMapFileUrlTemplate;
                     config.LanguageMapping = GameConfigStore.CreateZenlessLanguageMapping();
                     break;
                 case "Wuthering":
@@ -1224,18 +1243,19 @@ namespace GI_Subtitles.Views
         {
             if (_currentGameConfig == null) return;
 
-            bool useTextMapCatalog = !string.IsNullOrWhiteSpace(_currentGameConfig.TextMapFileListUrl) &&
-                                     !string.IsNullOrWhiteSpace(_currentGameConfig.TextMapFileUrlTemplate);
+            bool useTextMapCatalog = HasCompleteTextMapCatalog(_currentGameConfig);
+            string inputMappedLanguage = GetMappedLanguageLabel(InputLanguage);
+            string outputMappedLanguage = GetMappedLanguageLabel(OutputLanguage);
             SetDownloadUrlTextBox(
                 InputLangDownloadUrl,
                 useTextMapCatalog ? null : _currentGameConfig.GetDownloadUrl(InputLanguage, true),
                 useTextMapCatalog,
-                _currentGameConfig.GetMappedLanguage(InputLanguage));
+                inputMappedLanguage);
             SetDownloadUrlTextBox(
                 OutputLangDownloadUrl,
                 useTextMapCatalog ? null : _currentGameConfig.GetDownloadUrl(OutputLanguage, false),
                 useTextMapCatalog,
-                _currentGameConfig.GetMappedLanguage(OutputLanguage));
+                outputMappedLanguage);
 
             if (!string.IsNullOrEmpty(OutputLanguage2))
             {
@@ -1243,7 +1263,7 @@ namespace GI_Subtitles.Views
                     OutputLangDownloadUrl2,
                     useTextMapCatalog ? null : _currentGameConfig.GetDownloadUrl(OutputLanguage2, false),
                     useTextMapCatalog,
-                    _currentGameConfig.GetMappedLanguage(OutputLanguage2));
+                    GetMappedLanguageLabel(OutputLanguage2));
                 SecondOutputDownloadPanel.Visibility = Visibility.Visible;
             }
             else
@@ -1282,6 +1302,18 @@ namespace GI_Subtitles.Views
             textBox.Foreground = (System.Windows.Media.Brush)FindResource("AccentBrush");
             textBox.TextDecorations = TextDecorations.Underline;
             textBox.MouseLeftButtonUp += UrlTextBox_MouseLeftButtonUp;
+        }
+
+        private static bool HasCompleteTextMapCatalog(GameConfig config)
+        {
+            return !string.IsNullOrWhiteSpace(config?.TextMapFileListUrl) &&
+                   !string.IsNullOrWhiteSpace(config?.TextMapFileUrlTemplate);
+        }
+
+        private string GetMappedLanguageLabel(string language)
+        {
+            string mappedLanguage = _currentGameConfig.GetMappedLanguage(language);
+            return string.IsNullOrWhiteSpace(mappedLanguage) ? language : mappedLanguage;
         }
 
         private void OnGameSelectorChanged(object sender, SelectionChangedEventArgs e)
@@ -1900,10 +1932,18 @@ namespace GI_Subtitles.Views
                 return false;
             }
 
+            bool hasFileListUrl = !string.IsNullOrWhiteSpace(_currentGameConfig?.TextMapFileListUrl);
+            bool hasFileUrlTemplate = !string.IsNullOrWhiteSpace(_currentGameConfig?.TextMapFileUrlTemplate);
+            if (hasFileListUrl != hasFileUrlTemplate)
+            {
+                System.Windows.MessageBox.Show(
+                    $"The TextMap catalog configuration for {gameName} is incomplete. " +
+                    "Set both the file list URL and raw file URL template, or remove both to use direct URLs.");
+                return false;
+            }
+            bool useTextMapCatalog = hasFileListUrl && hasFileUrlTemplate;
             if (string.IsNullOrEmpty(url)) return false;
 
-            bool useTextMapCatalog = !string.IsNullOrWhiteSpace(_currentGameConfig?.TextMapFileListUrl) &&
-                                     !string.IsNullOrWhiteSpace(_currentGameConfig?.TextMapFileUrlTemplate);
             Uri uri = null;
             if (useTextMapCatalog)
             {
@@ -1926,6 +1966,7 @@ namespace GI_Subtitles.Views
             string tmpUpdateFile = fullPath + ".update.tmp";
             string mediumFilePath = VoiceContentHelper.GetGenshinMediumFilePath(fullPath);
             string tmpMediumFile = string.IsNullOrEmpty(mediumFilePath) ? string.Empty : mediumFilePath + ".tmp";
+            string tmpOverwriteFile = fullPath + ".overwrite.tmp";
             string packLabel = string.IsNullOrEmpty(language) ? fileName : language;
 
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
@@ -1939,7 +1980,8 @@ namespace GI_Subtitles.Views
                 {
                     if (useTextMapCatalog)
                     {
-                        await DownloadAndMergeCatalogTextMapsAsync(language, uri, tmpUpdateFile, tmpMediumFile);
+                        await DownloadAndMergeCatalogTextMapsAsync(
+                            gameName, language, uri, tmpUpdateFile, tmpOverwriteFile, tmpMediumFile);
                     }
                     else
                     {
@@ -1977,6 +2019,12 @@ namespace GI_Subtitles.Views
                                 await DownloadAndMergeStarRailKoreanPartAsync(uri, tmpUpdateFile);
                             }
                         }
+                    }
+
+                    if (!File.Exists(tmpUpdateFile) || new FileInfo(tmpUpdateFile).Length == 0)
+                    {
+                        throw new InvalidDataException(
+                            $"The {gameName} TextMap download for {language} produced no data.");
                     }
 
                     if (File.Exists(tmpUpdateFile))
@@ -2046,6 +2094,7 @@ namespace GI_Subtitles.Views
             }
 
             TryDeleteDownloadFile(tmpUpdateFile);
+            TryDeleteDownloadFile(tmpOverwriteFile);
             TryDeleteDownloadFile(tmpMediumFile);
 
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
@@ -2057,25 +2106,60 @@ namespace GI_Subtitles.Views
         }
 
         private async Task DownloadAndMergeCatalogTextMapsAsync(
+            string gameName,
             string language,
             Uri fileListUri,
             string mainDestinationPath,
+            string overwriteDestinationPath,
             string mediumDestinationPath)
         {
             string mappedLanguage = _currentGameConfig.GetMappedLanguage(language);
-            TextMapDownloadPlan plan = await GitLabTextMapSource.DiscoverAsync(
-                client,
-                fileListUri,
-                _currentGameConfig.TextMapFileUrlTemplate,
-                mappedLanguage);
+            TextMapDownloadPlan plan;
+            bool isZenlessCatalog = string.Equals(
+                _currentGameConfig.RepoType, "ZenlessGitMero", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fileListUri.Host, "git.mero.moe", StringComparison.OrdinalIgnoreCase);
+            bool isGitLabCatalog = string.Equals(
+                _currentGameConfig.RepoType, "GitLab", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fileListUri.Host, "gitlab.com", StringComparison.OrdinalIgnoreCase);
+            if (isZenlessCatalog)
+            {
+                plan = await ZenlessTextMapSource.DiscoverAsync(
+                    client, fileListUri, _currentGameConfig.TextMapFileUrlTemplate, mappedLanguage);
+            }
+            else if (isGitLabCatalog)
+            {
+                bool includeMediumFiles = string.Equals(gameName, "Genshin", StringComparison.OrdinalIgnoreCase);
+                plan = await GitLabTextMapSource.DiscoverAsync(
+                    client,
+                    fileListUri,
+                    _currentGameConfig.TextMapFileUrlTemplate,
+                    mappedLanguage,
+                    includeMediumFiles: includeMediumFiles);
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"The TextMap catalog type '{_currentGameConfig.RepoType}' is not supported for {gameName}.");
+            }
 
-            await DownloadAndMergeTextMapGroupAsync(
+            await DownloadAndMergeTextMapFileSetAsync(
                 plan.MainFiles, mainDestinationPath, language, "TextMap");
-            await DownloadAndMergeTextMapGroupAsync(
-                plan.MediumFiles, mediumDestinationPath, language, "Medium TextMap");
 
-            await Task.Run(() => TextMapNormalizer.MergeIdContentArrayFiles(
-                mainDestinationPath, new[] { mediumDestinationPath }));
+            if (plan.OverlayFiles != null && plan.OverlayFiles.Count > 0)
+            {
+                await DownloadAndMergeTextMapFileSetAsync(
+                    plan.OverlayFiles, overwriteDestinationPath, language, "Overwrite TextMap");
+                await Task.Run(() => TextMapNormalizer.MergeIdContentArrayFiles(
+                    mainDestinationPath, new[] { overwriteDestinationPath }));
+            }
+
+            if (plan.MediumFiles != null && plan.MediumFiles.Count > 0)
+            {
+                await DownloadAndMergeTextMapFileSetAsync(
+                    plan.MediumFiles, mediumDestinationPath, language, "Medium TextMap");
+                await Task.Run(() => TextMapNormalizer.MergeIdContentArrayFiles(
+                    mainDestinationPath, new[] { mediumDestinationPath }));
+            }
         }
 
         private static void TryDeleteDownloadFile(string filePath)
@@ -2091,38 +2175,68 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private async Task DownloadAndMergeTextMapGroupAsync(
+        private async Task DownloadAndMergeTextMapFileSetAsync(
             IReadOnlyList<Uri> partUris,
             string destinationPath,
             string language,
-            string resourceName)
+            string resourceName,
+            Uri alreadyDownloadedPrimaryUri = null)
         {
             if (partUris == null || partUris.Count == 0)
             {
                 throw new InvalidOperationException($"No {resourceName} files were discovered for {language}.");
             }
 
-            var overlayPaths = new List<string>();
+            int primaryIndex = 0;
+            if (alreadyDownloadedPrimaryUri != null)
+            {
+                primaryIndex = IndexOfUri(partUris, alreadyDownloadedPrimaryUri);
+                if (primaryIndex < 0)
+                {
+                    throw new InvalidOperationException(
+                        $"The discovered {resourceName} file set for {language} does not contain the downloaded primary file.");
+                }
+                if (primaryIndex != 0)
+                {
+                    throw new InvalidOperationException(
+                        $"The configured primary {resourceName} file for {language} is not the first part in the discovered set.");
+                }
+            }
+
+            if (alreadyDownloadedPrimaryUri == null)
+            {
+                await PerformDownloadAsync(partUris[0], destinationPath);
+            }
+
+            var additionalUris = partUris
+                .Where((uri, index) => index != primaryIndex)
+                .ToList();
+            var overlayPaths = new List<string>(additionalUris.Count);
             try
             {
-                for (int index = 0; index < partUris.Count; index++)
+                for (int index = 0; index < additionalUris.Count; index++)
                 {
-                    string partPath = index == 0
-                        ? destinationPath
-                        : destinationPath + $".part{index}";
-                    if (index > 0) overlayPaths.Add(partPath);
+                    string partPath = destinationPath + $".part{index + 1}";
+                    overlayPaths.Add(partPath);
 
-                    int partNumber = index + 1;
-                    int totalParts = partUris.Count;
+                    int partNumber = index + 2;
+                    int totalParts = additionalUris.Count + 1;
                     await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
                     {
                         Status.Content = $"Downloading {resourceName} for {language} ({partNumber}/{totalParts})...";
                     });
-                    await PerformDownloadAsync(partUris[index], partPath);
+                    await PerformDownloadAsync(additionalUris[index], partPath);
                 }
 
-                await Task.Run(() => TextMapNormalizer.MergeIdContentArrayFiles(
-                    destinationPath, overlayPaths));
+                if (overlayPaths.Count > 0)
+                {
+                    await Task.Run(() => TextMapNormalizer.MergeIdContentArrayFiles(
+                        destinationPath, overlayPaths));
+                }
+                else
+                {
+                    await Task.Run(() => TextMapNormalizer.NormalizeIdContentArrayFile(destinationPath));
+                }
             }
             finally
             {
@@ -2131,6 +2245,19 @@ namespace GI_Subtitles.Views
                     TryDeleteDownloadFile(overlayPath);
                 }
             }
+        }
+
+        private static int IndexOfUri(IReadOnlyList<Uri> uris, Uri target)
+        {
+            for (int index = 0; index < uris.Count; index++)
+            {
+                if (string.Equals(
+                    uris[index].AbsoluteUri, target.AbsoluteUri, StringComparison.OrdinalIgnoreCase))
+                {
+                    return index;
+                }
+            }
+            return -1;
         }
 
         private async Task DownloadAndMergeStarRailKoreanPartAsync(Uri firstPartUri, string destinationPath)
@@ -2142,20 +2269,12 @@ namespace GI_Subtitles.Views
             }
 
             string secondPartUrl = firstPartUrl.Replace("TextMapKR_0.json", "TextMapKR_1.json");
-            string secondPartPath = destinationPath + ".part1";
-            try
-            {
-                await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                {
-                    Status.Content = "Downloading Korean data part 2/2...";
-                });
-                await PerformDownloadAsync(new Uri(secondPartUrl), secondPartPath);
-                await Task.Run(() => VoiceContentHelper.MergeJsonFiles(secondPartPath, destinationPath));
-            }
-            finally
-            {
-                if (File.Exists(secondPartPath)) File.Delete(secondPartPath);
-            }
+            await DownloadAndMergeTextMapFileSetAsync(
+                new[] { firstPartUri, new Uri(secondPartUrl) },
+                destinationPath,
+                "KR",
+                "TextMap",
+                firstPartUri);
         }
 
         private async Task DownloadAndMergeWutheringPartsAsync(Uri mainPartUri, string destinationPath)
@@ -2180,42 +2299,15 @@ namespace GI_Subtitles.Views
 
             IReadOnlyList<Uri> partUris = WutheringTextMapSource.ParsePartUris(
                 mainPartUri, directoryJson);
-            List<Uri> overlayUris = partUris
-                .Where(uri => !string.Equals(
-                    uri.AbsoluteUri, mainPartUri.AbsoluteUri, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            var overlayPaths = new List<string>();
-            try
-            {
-                for (int index = 0; index < overlayUris.Count; index++)
-                {
-                    string overlayPath = destinationPath + $".part{index + 1}";
-                    overlayPaths.Add(overlayPath);
-                    int partNumber = index + 2;
-                    int totalParts = overlayUris.Count + 1;
-                    await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                    {
-                        Status.Content = $"Downloading Wuthering data part {partNumber}/{totalParts}...";
-                    });
-                    await PerformDownloadAsync(overlayUris[index], overlayPath);
-                }
-
-                await Task.Run(() =>
-                    TextMapNormalizer.MergeIdContentArrayFiles(destinationPath, overlayPaths));
-            }
-            finally
-            {
-                foreach (string overlayPath in overlayPaths)
-                {
-                    if (File.Exists(overlayPath)) File.Delete(overlayPath);
-                }
-            }
+            await DownloadAndMergeTextMapFileSetAsync(
+                partUris, destinationPath, "Wuthering", "TextMap", mainPartUri);
         }
 
         private async Task DownloadAndMergeEndfieldChunksAsync(Uri firstChunkUri, string destinationPath)
         {
             if (!EndfieldTextMapSource.TryCreateManifestUri(firstChunkUri, out Uri manifestUri))
             {
+                await Task.Run(() => TextMapNormalizer.NormalizeIdContentArrayFile(destinationPath));
                 return;
             }
 
@@ -2232,36 +2324,8 @@ namespace GI_Subtitles.Views
 
             IReadOnlyList<Uri> chunkUris = EndfieldTextMapSource.ParseChunkUris(
                 firstChunkUri, manifestJson);
-            List<Uri> additionalChunkUris = chunkUris
-                .Where(uri => !string.Equals(
-                    uri.AbsoluteUri, firstChunkUri.AbsoluteUri, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            var additionalChunkPaths = new List<string>();
-            try
-            {
-                for (int index = 0; index < additionalChunkUris.Count; index++)
-                {
-                    string chunkPath = destinationPath + $".chunk{index + 1}";
-                    additionalChunkPaths.Add(chunkPath);
-                    int partNumber = index + 2;
-                    int totalParts = additionalChunkUris.Count + 1;
-                    await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                    {
-                        Status.Content = $"Downloading Endfield data part {partNumber}/{totalParts}...";
-                    });
-                    await PerformDownloadAsync(additionalChunkUris[index], chunkPath);
-                }
-
-                await Task.Run(() => TextMapNormalizer.MergeIdContentArrayFiles(
-                    destinationPath, additionalChunkPaths));
-            }
-            finally
-            {
-                foreach (string chunkPath in additionalChunkPaths)
-                {
-                    if (File.Exists(chunkPath)) File.Delete(chunkPath);
-                }
-            }
+            await DownloadAndMergeTextMapFileSetAsync(
+                chunkUris, destinationPath, "Endfield", "TextMap", firstChunkUri);
         }
 
         private async Task PerformDownloadAsync(Uri uri, string destinationPath)

@@ -87,6 +87,33 @@ namespace GI_Test
             }
         }
 
+        [TestMethod]
+        public void ObjectMapOverlay_ReplacesMatchingValuesAndPreservesSingleMapEntries()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            string primaryPath = Path.Combine(directory, "primary.json");
+            string overlayPath = Path.Combine(directory, "overlay.json");
+            try
+            {
+                File.WriteAllText(primaryPath, "{\"shared\":\"main\",\"only-main\":\"kept\"}");
+                File.WriteAllText(overlayPath, "{\"shared\":\"overwrite\",\"only-overlay\":\"added\"}");
+
+                TextMapNormalizer.MergeIdContentArrayFiles(primaryPath, new[] { overlayPath });
+
+                var result = JsonConvert.DeserializeObject<Dictionary<string, string>>(
+                    File.ReadAllText(primaryPath));
+                Assert.AreEqual(3, result.Count);
+                Assert.AreEqual("overwrite", result["shared"]);
+                Assert.AreEqual("kept", result["only-main"]);
+                Assert.AreEqual("added", result["only-overlay"]);
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
         private static void WithTempFile(string content, Action<string> assertion)
         {
             string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));

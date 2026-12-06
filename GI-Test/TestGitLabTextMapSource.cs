@@ -23,7 +23,10 @@ namespace GI_Test
             {""name"":""TextMap_MediumCHS.json"",""path"":""TextMap/TextMap_MediumCHS.json"",""type"":""blob""},
             {""name"":""TextMap_MediumRU_1.json"",""path"":""TextMap/TextMap_MediumRU_1.json"",""type"":""blob""},
             {""name"":""TextMapRU.json"",""path"":""TextMap/TextMapRU.json"",""type"":""blob""},
+            {""name"":""TextMapTH_1.json"",""path"":""TextMap/TextMapTH_1.json"",""type"":""blob""},
+            {""name"":""TextMapTH_0.json"",""path"":""TextMap/TextMapTH_0.json"",""type"":""blob""},
             {""name"":""TextMapMainRU.json"",""path"":""TextMap/TextMapMainRU.json"",""type"":""blob""},
+            {""name"":""TextMapMainTH.json"",""path"":""TextMap/TextMapMainTH.json"",""type"":""blob""},
             {""name"":""TextMapEN.json"",""path"":""README/TextMapEN.json"",""type"":""tree""}
         ]";
 
@@ -68,15 +71,36 @@ namespace GI_Test
             }, ToUrls(russian.MediumFiles));
         }
 
-        private static async Task<TextMapDownloadPlan> DiscoverAsync(string language)
+        [TestMethod]
+        public async Task DiscoversStarRailPartsByLanguageAndDoesNotSelectSeparateMainDataset()
+        {
+            TextMapDownloadPlan thai = await DiscoverAsync("TH", includeMediumFiles: false, starRail: true);
+
+            CollectionAssert.AreEqual(new[]
+            {
+                "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMapTH_0.json?inline=false",
+                "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/main/TextMap/TextMapTH_1.json?inline=false"
+            }, ToUrls(thai.MainFiles));
+            Assert.AreEqual(0, thai.MediumFiles.Count);
+        }
+
+        private static async Task<TextMapDownloadPlan> DiscoverAsync(
+            string language,
+            bool includeMediumFiles = true,
+            bool starRail = false)
         {
             using (var client = new HttpClient(new DirectoryListingHandler(DirectoryListing)))
             {
                 return await GitLabTextMapSource.DiscoverAsync(
                     client,
-                    new Uri(GameConfigStore.GenshinTextMapFileListUrl),
-                    GameConfigStore.GenshinTextMapFileUrlTemplate,
-                    language);
+                    new Uri(starRail
+                        ? GameConfigStore.StarRailTextMapFileListUrl
+                        : GameConfigStore.GenshinTextMapFileListUrl),
+                    starRail
+                        ? GameConfigStore.StarRailTextMapFileUrlTemplate
+                        : GameConfigStore.GenshinTextMapFileUrlTemplate,
+                    language,
+                    includeMediumFiles: includeMediumFiles);
             }
         }
 
