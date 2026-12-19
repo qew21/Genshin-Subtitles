@@ -30,7 +30,15 @@ Genshin-Subtitles enables players to:
 - CPU with AVX instruction set support (required by PaddleOCR)
 - .NET Framework 4.8 or higher
 - At least 2GB available RAM
-- Compatible games: Genshin Impact, Honkai: Star Rail, Honkai Impact 3rd
+- Compatible games include Genshin Impact, Honkai: Star Rail, Honkai Impact 3rd, Zenless Zone Zero, Wuthering Waves, Arknights: Endfield, Silver Palace and Azur Promilia.
+
+### Story text packs
+
+- **Silver Palace** uses [SilverPalaceWiki commission dialogue](https://github.com/mc-ctrl/SilverPalaceWiki/blob/main/WikiOutput/commissions_dialogues.json) for Simplified Chinese, English, Japanese and Korean. Korean is available for output only.
+- **Azur Promilia** uses the CN and JP `story_text` tables from [AzurPromiliaData](https://github.com/X-Zero-L/AzurPromiliaData) for Simplified Chinese and Japanese.
+- **Arknights: Endfield** uses the [cep-assets manifest](https://github.com/cmyyx/cep-assets/blob/main/manifest.json) to merge every chunk for the selected language.
+
+Use the in-app downloader to convert the source tables. For manual installation, copy the converted `TextMap*.json` files to the matching game folder under `%APPDATA%\GI-Subtitles` (`SilverPalace`, `AzurPromilia` or `Endfield`).
 
 ## How It Works
 

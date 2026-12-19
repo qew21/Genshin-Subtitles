@@ -15,9 +15,15 @@ namespace GI_Subtitles.Models
         public const string WutheringTextMapUrlTemplate =
             "https://raw.githubusercontent.com/Arikatsu/WutheringWaves_Data/HEAD/Textmaps/{Language}/multi_text/MultiText.json";
         public const string EndfieldRepoUrl =
-            "https://github.com/cmyyx/cep/commits/main/public/game-i18n.atom";
+            "https://github.com/cmyyx/cep-assets/commits/main.atom";
         public const string EndfieldTextMapUrlTemplate =
+            "https://raw.githubusercontent.com/cmyyx/cep-assets/main/{Language}/000.json";
+        private const string LegacyCepEndfieldRepoUrl =
+            "https://github.com/cmyyx/cep/commits/main/public/game-i18n.atom";
+        private const string LegacyCepEndfieldTextMapUrlTemplate =
             "https://raw.githubusercontent.com/cmyyx/cep/main/public/game-i18n/{Language}/000.json";
+        private const string LegacyXiaBeiEndfieldRepoUrl =
+            "https://github.com/XiaBei-cy/EndfieldData/commits/master.atom";
         public const string GenshinTextMapFileListUrl =
             "https://gitlab.com/api/v4/projects/Dimbreath%2Fanimegamedata2/repository/tree?path=TextMap&ref=main&per_page=100";
         public const string GenshinTextMapFileUrlTemplate =
@@ -35,6 +41,16 @@ namespace GI_Subtitles.Models
             "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/{Path}";
         public const string ZenlessLegacyTextMapUrlTemplate =
             "https://git.mero.moe/dimbreath/ZenlessData/raw/branch/master/TextMap/TextMap{Language}TemplateTb.json";
+
+        public static bool SupportsLanguage(string gameName, string language)
+        {
+            if (gameName == "AzurPromilia")
+                return language == "CHS" || language == "JP";
+            if (gameName == "SilverPalace")
+                return language == "CHS" || language == "EN" || language == "JP" || language == "KR";
+            return !string.Equals(language, "CHT", StringComparison.OrdinalIgnoreCase) ||
+                   HasBuiltInTraditionalChineseTextMap(gameName);
+        }
 
         public static bool HasBuiltInTraditionalChineseTextMap(string gameName)
         {
@@ -112,23 +128,24 @@ namespace GI_Subtitles.Models
 
             bool changed = false;
             bool migrateLanguageMapping = false;
-            if (IsLegacyEndfieldUrl(config.RepoUrl))
+            if (string.Equals(config.RepoUrl, LegacyCepEndfieldRepoUrl, StringComparison.Ordinal) ||
+                string.Equals(config.RepoUrl, LegacyXiaBeiEndfieldRepoUrl, StringComparison.Ordinal))
             {
                 config.RepoUrl = EndfieldRepoUrl;
                 config.RepoType = "GitHubAtom";
                 changed = true;
             }
-            if (IsLegacyEndfieldUrl(config.InputUrlTemplate))
+            if (MigrateEndfieldTextMapUrl(config.InputUrlTemplate, out bool remapInput))
             {
                 config.InputUrlTemplate = EndfieldTextMapUrlTemplate;
                 changed = true;
-                migrateLanguageMapping = true;
+                migrateLanguageMapping |= remapInput;
             }
-            if (IsLegacyEndfieldUrl(config.OutputUrlTemplate))
+            if (MigrateEndfieldTextMapUrl(config.OutputUrlTemplate, out bool remapOutput))
             {
                 config.OutputUrlTemplate = EndfieldTextMapUrlTemplate;
                 changed = true;
-                migrateLanguageMapping = true;
+                migrateLanguageMapping |= remapOutput;
             }
 
             if (migrateLanguageMapping)
@@ -357,18 +374,17 @@ namespace GI_Subtitles.Models
                    uri.AbsolutePath.StartsWith(repositoryPath + "/", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool IsLegacyEndfieldUrl(string url)
+        private static bool MigrateEndfieldTextMapUrl(string url, out bool remapLanguageMapping)
         {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri)) return false;
-            if (!string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(uri.Host, "raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
+            const string root = "https://raw.githubusercontent.com/XiaBei-cy/EndfieldData/";
+            const string file = "/i18n/I18nTextTable_{Language}.json";
+            remapLanguageMapping = string.Equals(url, root + "master" + file, StringComparison.Ordinal) ||
+                                   string.Equals(url, root + "refs/heads/master" + file, StringComparison.Ordinal);
 
-            const string repositoryPath = "/XiaBei-cy/EndfieldData";
-            return string.Equals(uri.AbsolutePath, repositoryPath, StringComparison.OrdinalIgnoreCase) ||
-                   uri.AbsolutePath.StartsWith(repositoryPath + "/", StringComparison.OrdinalIgnoreCase);
+            // The CEP parent and its assets repository use the same locale names.
+            // Preserve the existing mapping, especially with mixed default/custom URLs.
+            return remapLanguageMapping ||
+                   string.Equals(url, LegacyCepEndfieldTextMapUrlTemplate, StringComparison.Ordinal);
         }
     }
 }

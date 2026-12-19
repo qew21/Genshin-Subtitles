@@ -19,6 +19,14 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void StoryGames_RecognizeGameProcessesWithoutRelyingOnTitle()
+        {
+            Assert.IsTrue(GameWindowLocator.MatchesCaptureIdentity("SilverPalace", "SilverPalaceClient-Win64-Shipping", ""));
+            Assert.IsTrue(GameWindowLocator.MatchesCaptureIdentity("AzurPromilia", "AzurPromilia", ""));
+            Assert.IsFalse(GameWindowLocator.MatchesCaptureIdentity("SilverPalace", "browser", "白银之城"));
+        }
+
+        [TestMethod]
         [DataRow(0, 20, 20)]
         [DataRow(1, 28, 58)]
         [DataRow(2, 20, 50)]

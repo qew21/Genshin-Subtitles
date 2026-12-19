@@ -143,6 +143,7 @@
     <Compile Include="TestGameAutoRecognition.cs" />
     <Compile Include="Config.cs" />
     <Compile Include="TestEndfieldTextMapSource.cs" />
+    <Compile Include="TestStoryTextMapSource.cs" />
     <Compile Include="TestGitLabTextMapSource.cs" />
     <Compile Include="TestTextMapFileSetSelector.cs" />
     <Compile Include="TestZenlessTextMapSource.cs" />

@@ -467,7 +467,7 @@ namespace GI_Subtitles.Views
                 string game = GameSelector.SelectedValue as string;
                 var options = TargetLanguages
                     .Where(option => option.Code != sourceLanguage &&
-                                     (option.Code != "CHT" || GameConfigStore.HasBuiltInTraditionalChineseTextMap(game)))
+                                     GameConfigStore.SupportsLanguage(game, option.Code))
                     .ToArray();
                 TargetLanguageSelector.ItemsSource = options;
                 TargetLanguageSelector.SelectedValue = options.Any(option => option.Code == preferredTargetLanguage)
@@ -487,8 +487,7 @@ namespace GI_Subtitles.Views
             {
                 string game = GameSelector.SelectedValue as string;
                 var options = SourceLanguages
-                    .Where(option => option.Code != "CHT" ||
-                                     GameConfigStore.HasBuiltInTraditionalChineseTextMap(game))
+                    .Where(option => GameConfigStore.SupportsLanguage(game, option.Code))
                     .ToArray();
                 SourceLanguageSelector.ItemsSource = options;
                 SourceLanguageSelector.SelectedValue = options.Any(option => option.Code == preferredSourceLanguage)

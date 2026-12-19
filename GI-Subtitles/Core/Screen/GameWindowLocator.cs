@@ -122,6 +122,8 @@ namespace GI_Subtitles.Core.Screen
                 { "Zenless", new[] { "ZenlessZoneZero" } },
                 { "Wuthering", new[] { "WutheringWaves", "Client-Win64-Shipping" } },
                 { "Endfield", new[] { "Endfield", "ArknightsEndfield" } },
+                { "SilverPalace", new[] { "SilverPalaceClient-Win64-Shipping", "SilverPalaceClient", "SilverPalace" } },
+                { "AzurPromilia", new[] { "AzurPromilia" } },
                 { "BH3", new[] { "BH3", "HonkaiImpact3" } }
             };
 
@@ -133,6 +135,8 @@ namespace GI_Subtitles.Core.Screen
                 { "Zenless", new[] { "Zenless Zone Zero", "绝区零" } },
                 { "Wuthering", new[] { "Wuthering Waves", "鸣潮" } },
                 { "Endfield", new[] { "Arknights Endfield", "明日方舟：终末地" } },
+                { "SilverPalace", new[] { "Silver Palace", "白银之城", "白銀の城" } },
+                { "AzurPromilia", new[] { "Azur Promilia", "蓝色星原", "アズールプロミリア" } },
                 { "BH3", new[] { "Honkai Impact 3rd", "崩坏3", "崩壊3rd" } }
             };
 

@@ -291,9 +291,10 @@ namespace GI_Subtitles.Views
             DisplayLocalFileDates();
             UpdateDefaultDownloadSelections();
             if (!IsLanguageSelectableForGame(Game, InputLanguage) ||
-                OutputLanguage == "CHT" || OutputLanguage2 == "CHT")
+                !IsLanguageSelectableForGame(Game, OutputLanguage) ||
+                (!string.IsNullOrEmpty(OutputLanguage2) && !IsLanguageSelectableForGame(Game, OutputLanguage2)))
             {
-                ShowTraditionalChineseUnavailable(Game);
+                ShowUnavailableLanguage(Game);
             }
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             ServicePointManager.ServerCertificateValidationCallback += (sender, certificate, chain, sslPolicyErrors) => true;
@@ -869,19 +870,27 @@ namespace GI_Subtitles.Views
         private void LoadSupportedGames()
         {
             string gamesListPath = Path.Combine(dataDir, "Games.json");
-            if (File.Exists(gamesListPath))
+            bool newList = !File.Exists(gamesListPath);
+            if (!newList)
             {
                 try
                 {
-                    _supportedGames = JsonConvert.DeserializeObject<List<GameMetadata>>(File.ReadAllText(gamesListPath));
+                    var saved = JsonConvert.DeserializeObject<List<GameMetadata>>(File.ReadAllText(gamesListPath));
+                    if (saved == null || saved.Count == 0 || saved.Any(g => string.IsNullOrWhiteSpace(g?.Name)))
+                        throw new InvalidDataException("Expected a nonempty list of named games.");
+                    _supportedGames = saved;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is JsonException || ex is IOException ||
+                                           ex is InvalidDataException || ex is UnauthorizedAccessException)
                 {
-                    Logger.Log.Error($"Failed to load Games.json: {ex.Message}");
+                    string error = $"Cannot load {gamesListPath}. Correct the file and reopen settings. {ex.Message}";
+                    Logger.Log.Error(error);
+                    System.Windows.MessageBox.Show(error);
+                    GameSelector.IsEnabled = false;
+                    return;
                 }
             }
-
-            if (_supportedGames == null || _supportedGames.Count == 0)
+            else
             {
                 // Default games with internal ID and display metadata
                 _supportedGames = new List<GameMetadata>
@@ -893,6 +902,12 @@ namespace GI_Subtitles.Views
                     new GameMetadata { Name = "Endfield", DisplayNames = new Dictionary<string, string>{{"zh-CN","明日方舟：终末地"},{"en-US","Arknights: Endfield"},{"ja-JP","アークナイツ：エンドフィール"}} },
                     new GameMetadata { Name = "BH3", DisplayNames = new Dictionary<string, string>{{"zh-CN","崩坏3"},{"en-US","Honkai Impact 3rd"},{"ja-JP","崩壊3rd"}} }
                 };
+            }
+
+            // Merge at runtime so existing user-edited Games.json files stay intact.
+            StoryTextMapSource.AddMissingGames(_supportedGames);
+            if (newList)
+            {
                 File.WriteAllText(gamesListPath, JsonConvert.SerializeObject(_supportedGames, Formatting.Indented));
             }
 
@@ -914,8 +929,7 @@ namespace GI_Subtitles.Views
 
         private static bool IsLanguageSelectableForGame(string gameName, string language)
         {
-            return !string.Equals(language, "CHT", StringComparison.OrdinalIgnoreCase) ||
-                   GameConfigStore.HasBuiltInTraditionalChineseTextMap(gameName);
+            return GameConfigStore.SupportsLanguage(gameName, language);
         }
 
         private List<string> GetAvailableInputLanguageNames(string gameName)
@@ -970,8 +984,15 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void ShowTraditionalChineseUnavailable(string gameName)
+        private void ShowUnavailableLanguage(string gameName)
         {
+            if (gameName == "SilverPalace" || gameName == "AzurPromilia")
+            {
+                System.Windows.MessageBox.Show(string.Format(
+                    (string)FindResource("SupportedPackLanguages"), gameName,
+                    string.Join(" / ", GetAvailableOutputLanguageNames(gameName))));
+                return;
+            }
             string format = TryFindResource("TraditionalChineseUnavailable") as string ??
                             "Traditional Chinese text packs are unavailable for {0}. Select another input or output language.";
             System.Windows.MessageBox.Show(
@@ -1232,6 +1253,9 @@ namespace GI_Subtitles.Views
                     config.OutputUrlTemplate = GameConfigStore.EndfieldTextMapUrlTemplate;
                     config.LanguageMapping = GameConfigStore.CreateEndfieldLanguageMapping();
                     break;
+                case "SilverPalace":
+                case "AzurPromilia":
+                    return StoryTextMapSource.CreateConfig(gameName);
                 case "BH3":
                     config.Warning = "注意：崩坏三需要从群文件下载整理的数据，不像其他游戏一样有完全匹配的文本，暂时没有高质量仓库";
                     break;
@@ -1328,16 +1352,15 @@ namespace GI_Subtitles.Views
                 if (Game != newValue)
                 {
                     var selectedOutputNames = OutputSelector.SelectedItems.Cast<string>().ToList();
-                    bool hadTraditionalChineseSelection = InputLanguage == "CHT" ||
-                        selectedOutputNames.Any(name => OutputLanguages.TryGetValue(name, out string code) && code == "CHT") ||
-                        (selectedOutputNames.Count == 0 && (OutputLanguage == "CHT" || OutputLanguage2 == "CHT"));
+                    bool unavailable = !IsLanguageSelectableForGame(newValue, InputLanguage) ||
+                        selectedOutputNames.Any(name => !IsLanguageSelectableForGame(newValue, OutputLanguages[name]));
                     Game = newValue;
                     LoadGameConfig(Game);
                     RefreshLanguageOptionsForGame(Game, selectedOutputNames);
 
-                    if (!IsLanguageSelectableForGame(Game, "CHT") && hadTraditionalChineseSelection)
+                    if (unavailable)
                     {
-                        ShowTraditionalChineseUnavailable(Game);
+                        ShowUnavailableLanguage(Game);
                     }
 
                     if (!Directory.Exists(Path.Combine(dataDir, Game)))
@@ -1825,23 +1848,25 @@ namespace GI_Subtitles.Views
             string inputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}.json";
             string outputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage}.json";
 
+            // One Silver Palace file contains all languages. Share it only within this click.
+            var storyTables = new Dictionary<Uri, JObject>();
             bool downloaded = false;
             bool allDownloadsSucceeded = true;
             if (DownloadInputCheckBox.IsChecked == true)
             {
-                allDownloadsSucceeded &= await DownloadFileAsync(InputLangDownloadUrl.Text, inputFilePath, Game, InputLanguage);
+                allDownloadsSucceeded &= await DownloadFileAsync(InputLangDownloadUrl.Text, inputFilePath, Game, InputLanguage, storyTables);
                 downloaded = true;
             }
             if (DownloadOutputCheckBox.IsChecked == true)
             {
-                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl.Text, outputFilePath, Game, OutputLanguage);
+                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl.Text, outputFilePath, Game, OutputLanguage, storyTables);
                 downloaded = true;
             }
 
             if (!string.IsNullOrEmpty(OutputLanguage2) && DownloadOutput2CheckBox.IsChecked == true)
             {
                 string outputFilePath2 = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage2}.json";
-                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl2.Text, outputFilePath2, Game, OutputLanguage2);
+                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl2.Text, outputFilePath2, Game, OutputLanguage2, storyTables);
                 downloaded = true;
             }
 
@@ -1870,7 +1895,7 @@ namespace GI_Subtitles.Views
             // one operation. Selection changes never load data on their own.
             if (!IsLanguageSelectableForGame(Game, InputLanguage))
             {
-                ShowTraditionalChineseUnavailable(Game);
+                ShowUnavailableLanguage(Game);
                 return;
             }
 
@@ -1924,11 +1949,12 @@ namespace GI_Subtitles.Views
             OutputConfirmButton.IsEnabled = false;
         }
 
-        private async Task<bool> DownloadFileAsync(string url, string fileName, string gameName = "", string language = "")
+        private async Task<bool> DownloadFileAsync(string url, string fileName, string gameName, string language,
+            Dictionary<Uri, JObject> storyTables)
         {
             if (!IsLanguageSelectableForGame(gameName, language))
             {
-                ShowTraditionalChineseUnavailable(gameName);
+                ShowUnavailableLanguage(gameName);
                 return false;
             }
 
@@ -1982,6 +2008,22 @@ namespace GI_Subtitles.Views
                     {
                         await DownloadAndMergeCatalogTextMapsAsync(
                             gameName, language, uri, tmpUpdateFile, tmpOverwriteFile, tmpMediumFile);
+                    }
+                    else if (gameName == "SilverPalace" || gameName == "AzurPromilia")
+                    {
+                        if (!storyTables.TryGetValue(uri, out var table))
+                        {
+                            await PerformDownloadAsync(uri, tmpUpdateFile);
+                            table = await Task.Run(() => StoryTextMapSource.ReadTable(tmpUpdateFile));
+                        }
+
+                        await Task.Run(() =>
+                        {
+                            var map = StoryTextMapSource.Extract(table, gameName, language);
+                            File.WriteAllText(tmpUpdateFile, JsonConvert.SerializeObject(map));
+                        });
+                        if (gameName == "SilverPalace")
+                            storyTables[uri] = table;
                     }
                     else
                     {

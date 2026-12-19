@@ -16,6 +16,14 @@
 2. **文本匹配**: 采用优化后的 n-gram 索引 + Levenshtein 距离算法匹配现有语言包
 3. **翻译展示**: 根据匹配结果找到目标语言文本并展示
 
+## 剧情语言包
+
+- **白银之城**使用 [SilverPalaceWiki 委托对白表](https://github.com/mc-ctrl/SilverPalaceWiki/blob/main/WikiOutput/commissions_dialogues.json)，提供简中、英语、日语、韩语。韩语仅供输出。
+- **蓝色星原：旅谣**使用 [AzurPromiliaData](https://github.com/X-Zero-L/AzurPromiliaData) 国服和日服的 `story_text` 剧情表，提供简中和日语。
+- **明日方舟：终末地**根据 [cep-assets 清单](https://github.com/cmyyx/cep-assets/blob/main/manifest.json) 合并所选语言的所有分片。
+
+在设置里选择游戏和语言，应用后下载，程序会自动转换原始表。手动安装时，请将转换好的 `TextMap*.json` 文件放入 `%APPDATA%\GI-Subtitles` 下对应的 `SilverPalace`、`AzurPromilia` 或 `Endfield` 文件夹。
+
 ## 程序演示
 
 截图展示了程序识别《原神》中的中文对话，并在原文旁显示对应的英文译文。

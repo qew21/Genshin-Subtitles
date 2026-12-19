@@ -10,20 +10,18 @@ namespace GI_Subtitles.Common
         public static bool TryCreateManifestUri(Uri firstChunkUri, out Uri manifestUri)
         {
             manifestUri = null;
-            if (!TryParseSourceUri(firstChunkUri, out string[] segments, out _))
+            if (!TryParseSourceUri(firstChunkUri, out Uri sourceRoot, out _))
             {
                 return false;
             }
 
-            string prefix = string.Join("/", segments.Take(5));
-            manifestUri = new Uri(
-                $"https://raw.githubusercontent.com/{prefix}/manifest.json");
+            manifestUri = new Uri(sourceRoot, "manifest.json");
             return true;
         }
 
         public static IReadOnlyList<Uri> ParseChunkUris(Uri firstChunkUri, string manifestJson)
         {
-            if (!TryParseSourceUri(firstChunkUri, out string[] segments, out string locale))
+            if (!TryParseSourceUri(firstChunkUri, out Uri sourceRoot, out string locale))
             {
                 throw new InvalidOperationException("The Endfield TextMap URL has an unexpected format.");
             }
@@ -44,8 +42,6 @@ namespace GI_Subtitles.Common
             int expectedEntries = localeManifest.Value<int?>("entryCount") ?? -1;
             int listedEntries = 0;
             var chunkUris = new List<Uri>();
-            string rawRoot = "https://raw.githubusercontent.com/" +
-                string.Join("/", segments.Take(5)) + "/";
             foreach (JObject chunk in chunks.OfType<JObject>())
             {
                 string relativePath = chunk.Value<string>("file");
@@ -67,7 +63,7 @@ namespace GI_Subtitles.Common
                 }
 
                 listedEntries += count.Value;
-                chunkUris.Add(new Uri(rawRoot + string.Join(
+                chunkUris.Add(new Uri(sourceRoot, string.Join(
                     "/", relativeSegments.Select(Uri.EscapeDataString))));
             }
 
@@ -89,32 +85,48 @@ namespace GI_Subtitles.Common
 
         private static bool TryParseSourceUri(
             Uri sourceUri,
-            out string[] segments,
+            out Uri sourceRoot,
             out string locale)
         {
-            segments = Array.Empty<string>();
+            sourceRoot = null;
             locale = null;
-            if (sourceUri == null ||
+            if (sourceUri == null || !sourceUri.IsAbsoluteUri ||
+                sourceUri.Scheme != Uri.UriSchemeHttps || !sourceUri.IsDefaultPort ||
+                !string.IsNullOrEmpty(sourceUri.UserInfo) ||
+                !string.IsNullOrEmpty(sourceUri.Query) || !string.IsNullOrEmpty(sourceUri.Fragment) ||
                 !string.Equals(sourceUri.Host, "raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
-            segments = sourceUri.AbsolutePath
-                .Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(Uri.UnescapeDataString)
-                .ToArray();
-            if (segments.Length != 7 ||
-                !string.Equals(segments[0], "cmyyx", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(segments[1], "cep", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(segments[3], "public", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(segments[4], "game-i18n", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(segments[6], "000.json", StringComparison.OrdinalIgnoreCase))
+            var segments = sourceUri.AbsolutePath
+                .Split(new[] { '/' }, StringSplitOptions.None);
+            if (segments.Length < 6 ||
+                !string.Equals(segments[1], "cmyyx", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(segments[segments.Length - 1], "000.json", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
-            locale = segments[5];
+            // Keep recognizing the former layout without rewriting any custom URL.
+            bool isLegacyLayout = segments.Length == 8 &&
+                string.Equals(segments[2], "cep", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(segments[4], "public", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(segments[5], "game-i18n", StringComparison.OrdinalIgnoreCase);
+            bool isAssetsLayout = segments.Length == 6 &&
+                string.Equals(segments[2], "cep-assets", StringComparison.OrdinalIgnoreCase);
+            if (!isLegacyLayout && !isAssetsLayout)
+            {
+                return false;
+            }
+
+            locale = Uri.UnescapeDataString(segments[segments.Length - 2]);
+            if (string.IsNullOrEmpty(segments[3]) || string.IsNullOrEmpty(locale))
+            {
+                return false;
+            }
+
+            sourceRoot = new Uri(sourceUri, "../");
             return true;
         }
     }

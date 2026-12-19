@@ -100,6 +100,59 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void FormerCepDefault_IsPersistedToAssetsWithoutChangingTheCustomSide()
+        {
+            const string oldTemplate =
+                "https://raw.githubusercontent.com/cmyyx/cep/main/public/game-i18n/{Language}/000.json";
+            const string customTemplate =
+                "https://raw.githubusercontent.com/cmyyx/cep/custom/public/game-i18n/{Language}/000.json";
+            AssertLegacyCacheIsMigratedAndPersisted(
+                "Endfield",
+                new GameConfig
+                {
+                    RepoUrl = "https://github.com/cmyyx/cep/commits/main/public/game-i18n.atom",
+                    InputUrlTemplate = oldTemplate,
+                    OutputUrlTemplate = customTemplate,
+                    LanguageMapping = new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        ["EN"] = "en",
+                        ["CHS"] = "custom-zh"
+                    }
+                },
+                persisted =>
+                {
+                    Assert.AreEqual(GameConfigStore.EndfieldRepoUrl, persisted.RepoUrl);
+                    Assert.AreEqual("GitHubAtom", persisted.RepoType);
+                    Assert.AreEqual(GameConfigStore.EndfieldTextMapUrlTemplate, persisted.InputUrlTemplate);
+                    Assert.AreEqual(customTemplate, persisted.OutputUrlTemplate);
+                    Assert.AreEqual("custom-zh", persisted.LanguageMapping["CHS"]);
+                    Assert.IsFalse(GameConfigStore.MigrateEndfieldRepository(persisted));
+                });
+        }
+
+        [TestMethod]
+        public void FormerCepOutput_IsMigratedWithoutChangingCustomFeedOrInput()
+        {
+            const string customFeed = "https://github.com/cmyyx/cep/commits/custom.atom";
+            const string customTemplate =
+                "https://raw.githubusercontent.com/cmyyx/cep/main/public/game-i18n/{Language}/001.json";
+            var config = new GameConfig
+            {
+                RepoUrl = customFeed,
+                RepoType = "Custom",
+                InputUrlTemplate = customTemplate,
+                OutputUrlTemplate = "https://raw.githubusercontent.com/cmyyx/cep/main/public/game-i18n/{Language}/000.json"
+            };
+
+            Assert.IsTrue(GameConfigStore.MigrateEndfieldRepository(config));
+            Assert.AreEqual(customFeed, config.RepoUrl);
+            Assert.AreEqual("Custom", config.RepoType);
+            Assert.AreEqual(customTemplate, config.InputUrlTemplate);
+            Assert.AreEqual(GameConfigStore.EndfieldTextMapUrlTemplate, config.OutputUrlTemplate);
+            Assert.IsFalse(GameConfigStore.MigrateEndfieldRepository(config));
+        }
+
+        [TestMethod]
         public void CustomEndfieldRepository_IsPreserved()
         {
             var config = new GameConfig
