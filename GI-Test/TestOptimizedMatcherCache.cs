@@ -102,6 +102,31 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void ManuallyUpdatedPackInvalidatesMergedOutputsAndMatcher()
+        {
+            WithTempDirectory(directory =>
+            {
+                string input = Path.Combine(directory, "TextMapCHS.json");
+                string en = Path.Combine(directory, "TextMapEN.json");
+                string jp = Path.Combine(directory, "TextMapJP.json");
+                string content = Path.Combine(directory, "TextMapCHS_TextMapEN_TextMapJP.json");
+                File.WriteAllText(input, "{\"1667057002\":\"这次由你来重启好吗？\"}");
+                File.WriteAllText(en, "{\"1667057002\":\"Restart?\"}");
+                File.WriteAllText(jp, "{\"1667057002\":\"old\"}");
+                string output = GI_Subtitles.Common.VoiceContentHelper.BuildMultiOutputJson(input, en, jp);
+                MatchDataLoader.Load(input, output, content, "CHS", "Traveler", false);
+                File.SetLastWriteTimeUtc(output, DateTime.UtcNow.AddMinutes(-2));
+                File.SetLastWriteTimeUtc(content, DateTime.UtcNow.AddMinutes(-1));
+                File.WriteAllText(jp, "{\"1667057002\":\"再起動？\"}");
+                output = GI_Subtitles.Common.VoiceContentHelper.BuildMultiOutputJson(input, en, jp);
+                var updated = MatchDataLoader.Load(input, output, content, "CHS", "Traveler", false);
+                Assert.IsFalse(updated.LoadedFromMatcherCache);
+                Assert.AreEqual("Restart?\n再起動？", updated.Content["这次由你来重启好吗？"]);
+                Assert.IsTrue(MatchDataLoader.Load(input, output, content, "CHS", "Traveler", false).LoadedFromMatcherCache);
+            });
+        }
+
+        [TestMethod]
         public void CorruptCache_FallsBackToColdBuild()
         {
             WithTempDirectory(directory =>

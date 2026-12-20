@@ -15,11 +15,21 @@ namespace GI_Subtitles.Common
     /// </summary>
     public static class VoiceContentHelper
     {
+        // Manual pack installs bypass the downloader's explicit cache invalidation.
+        // Keep supporting standalone merged maps when the source pair is absent.
+        internal static bool CanReuseMergedMap(string merged, string first, string second)
+        {
+            if (!File.Exists(merged)) return false;
+            if (!File.Exists(first) || !File.Exists(second)) return true;
+            DateTime built = File.GetLastWriteTimeUtc(merged);
+            return File.GetLastWriteTimeUtc(first) <= built && File.GetLastWriteTimeUtc(second) <= built;
+        }
+
         public static Dictionary<string, string> CreateVoiceContentDictionary(string inputFilePath, string outputFilePath, string userName)
         {
             var jsonFilePath = Path.Combine(Path.GetDirectoryName(inputFilePath),
                 $"{Path.GetFileNameWithoutExtension(inputFilePath)}_{Path.GetFileNameWithoutExtension(outputFilePath)}.json");
-            if (File.Exists(jsonFilePath))
+            if (CanReuseMergedMap(jsonFilePath, inputFilePath, outputFilePath))
             {
                 try
                 {
@@ -132,7 +142,7 @@ namespace GI_Subtitles.Common
             var mergedName = $"{name1}_{name2}.json";
             var mergedPath = Path.Combine(dir, mergedName);
 
-            if (File.Exists(mergedPath))
+            if (CanReuseMergedMap(mergedPath, outputFilePath1, outputFilePath2))
             {
                 return mergedPath;
             }

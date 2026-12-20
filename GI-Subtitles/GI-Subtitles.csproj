@@ -197,6 +197,7 @@
     <Compile Include="Common\ZenlessTextMapSource.cs" />
     <Compile Include="Common\EndfieldTextMapSource.cs" />
     <Compile Include="Common\StoryTextMapSource.cs" />
+    <Compile Include="Common\SilverPalaceTextMapSource.cs" />
     <Compile Include="Common\WutheringTextMapSource.cs" />
     <Compile Include="Core\Input\HotkeySettings.cs" />
     <Compile Include="Models\GameConfig.cs" />

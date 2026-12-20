@@ -39,9 +39,7 @@ namespace GI_Subtitles.Common
             switch (game)
             {
                 case "SilverPalace":
-                    repo = "mc-ctrl/SilverPalaceWiki";
-                    path = "WikiOutput/commissions_dialogues.json";
-                    break;
+                    return SilverPalaceTextMapSource.CreateConfig();
                 case "AzurPromilia":
                     repo = "X-Zero-L/AzurPromiliaData";
                     path = "{Language}/tables/story_text.json";
@@ -77,6 +75,7 @@ namespace GI_Subtitles.Common
             if (!(data["texts"] is JObject texts))
                 throw new InvalidDataException($"{game}: missing texts object.");
 
+            // User-configured URLs can still point at a Wiki-format dialogue table.
             bool silver = game == "SilverPalace";
             if ((!silver && game != "AzurPromilia") || !GameConfigStore.SupportsLanguage(game, language))
                 throw new InvalidDataException($"Unsupported story pack: {game}/{language}");

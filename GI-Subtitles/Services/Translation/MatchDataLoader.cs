@@ -46,7 +46,7 @@ namespace GI_Subtitles.Services.Translation
             }
 
             string existingFingerprint = null;
-            if (File.Exists(contentJsonPath))
+            if (VoiceContentHelper.CanReuseMergedMap(contentJsonPath, inputFilePath, outputFilePath))
             {
                 existingFingerprint = OptimizedMatcherCache.CreateFingerprint(contentJsonPath, inputLanguage);
                 if (OptimizedMatcherCache.TryLoad(

@@ -34,7 +34,7 @@ Genshin-Subtitles enables players to:
 
 ### Story text packs
 
-- **Silver Palace** uses [SilverPalaceWiki commission dialogue](https://github.com/mc-ctrl/SilverPalaceWiki/blob/main/WikiOutput/commissions_dialogues.json) for Simplified Chinese, English, Japanese and Korean. Korean is available for output only.
+- **Silver Palace** uses [SilverPalace_Data](https://github.com/alt3ri/SilverPalace_Data) scenario and chapter tables for Simplified Chinese, English, Japanese and Korean. Korean is available for output only. After upgrading from the Wiki source, download your selected languages again to include world events.
 - **Azur Promilia** uses the CN and JP `story_text` tables from [AzurPromiliaData](https://github.com/X-Zero-L/AzurPromiliaData) for Simplified Chinese and Japanese.
 - **Arknights: Endfield** uses the [cep-assets manifest](https://github.com/cmyyx/cep-assets/blob/main/manifest.json) to merge every chunk for the selected language.
 

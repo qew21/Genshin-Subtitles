@@ -1848,25 +1848,24 @@ namespace GI_Subtitles.Views
             string inputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}.json";
             string outputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage}.json";
 
-            // One Silver Palace file contains all languages. Share it only within this click.
-            var storyTables = new Dictionary<Uri, JObject>();
+            var silverSource = new SilverPalaceTextMapSource();
             bool downloaded = false;
             bool allDownloadsSucceeded = true;
             if (DownloadInputCheckBox.IsChecked == true)
             {
-                allDownloadsSucceeded &= await DownloadFileAsync(InputLangDownloadUrl.Text, inputFilePath, Game, InputLanguage, storyTables);
+                allDownloadsSucceeded &= await DownloadFileAsync(InputLangDownloadUrl.Text, inputFilePath, Game, InputLanguage, silverSource);
                 downloaded = true;
             }
             if (DownloadOutputCheckBox.IsChecked == true)
             {
-                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl.Text, outputFilePath, Game, OutputLanguage, storyTables);
+                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl.Text, outputFilePath, Game, OutputLanguage, silverSource);
                 downloaded = true;
             }
 
             if (!string.IsNullOrEmpty(OutputLanguage2) && DownloadOutput2CheckBox.IsChecked == true)
             {
                 string outputFilePath2 = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage2}.json";
-                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl2.Text, outputFilePath2, Game, OutputLanguage2, storyTables);
+                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl2.Text, outputFilePath2, Game, OutputLanguage2, silverSource);
                 downloaded = true;
             }
 
@@ -1950,7 +1949,7 @@ namespace GI_Subtitles.Views
         }
 
         private async Task<bool> DownloadFileAsync(string url, string fileName, string gameName, string language,
-            Dictionary<Uri, JObject> storyTables)
+            SilverPalaceTextMapSource silverSource)
         {
             if (!IsLanguageSelectableForGame(gameName, language))
             {
@@ -2009,21 +2008,20 @@ namespace GI_Subtitles.Views
                         await DownloadAndMergeCatalogTextMapsAsync(
                             gameName, language, uri, tmpUpdateFile, tmpOverwriteFile, tmpMediumFile);
                     }
+                    else if (gameName == "SilverPalace" && SilverPalaceTextMapSource.IsBuiltIn(uri, language))
+                    {
+                        var progress = new Progress<string>(message => Status.Content = message);
+                        await silverSource.DownloadAsync(client, language, tmpUpdateFile, progress);
+                    }
                     else if (gameName == "SilverPalace" || gameName == "AzurPromilia")
                     {
-                        if (!storyTables.TryGetValue(uri, out var table))
-                        {
-                            await PerformDownloadAsync(uri, tmpUpdateFile);
-                            table = await Task.Run(() => StoryTextMapSource.ReadTable(tmpUpdateFile));
-                        }
-
+                        await PerformDownloadAsync(uri, tmpUpdateFile);
                         await Task.Run(() =>
                         {
+                            var table = StoryTextMapSource.ReadTable(tmpUpdateFile);
                             var map = StoryTextMapSource.Extract(table, gameName, language);
                             File.WriteAllText(tmpUpdateFile, JsonConvert.SerializeObject(map));
                         });
-                        if (gameName == "SilverPalace")
-                            storyTables[uri] = table;
                     }
                     else
                     {

@@ -18,7 +18,7 @@
 
 ## 剧情语言包
 
-- **白银之城**使用 [SilverPalaceWiki 委托对白表](https://github.com/mc-ctrl/SilverPalaceWiki/blob/main/WikiOutput/commissions_dialogues.json)，提供简中、英语、日语、韩语。韩语仅供输出。
+- **白银之城**使用 [SilverPalace_Data](https://github.com/alt3ri/SilverPalace_Data) 的场景和章节对白表，提供简中、英语、日语、韩语。韩语仅供输出。从旧版 Wiki 数据源升级后，请重新下载所选语言包以补充大世界事件对白。
 - **蓝色星原：旅谣**使用 [AzurPromiliaData](https://github.com/X-Zero-L/AzurPromiliaData) 国服和日服的 `story_text` 剧情表，提供简中和日语。
 - **明日方舟：终末地**根据 [cep-assets 清单](https://github.com/cmyyx/cep-assets/blob/main/manifest.json) 合并所选语言的所有分片。
 

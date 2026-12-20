@@ -261,6 +261,8 @@ namespace GI_Subtitles.Models
                     return MigrateZenlessRepository(config);
                 case "Wuthering":
                     return MigrateWutheringRepository(config);
+                case "SilverPalace":
+                    return Common.SilverPalaceTextMapSource.Migrate(config);
                 case "Endfield":
                     return MigrateEndfieldRepository(config);
                 default:

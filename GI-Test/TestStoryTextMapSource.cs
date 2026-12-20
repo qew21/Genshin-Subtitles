@@ -23,23 +23,67 @@ namespace GI_Test
         }
 
         [TestMethod]
-        public void SilverPalaceUsesSingleDialogueTableForAllFourLanguages()
+        public void SilverPalaceMigratesOldDefaultsOnlyOnce()
         {
-            var config = StoryTextMapSource.CreateConfig("SilverPalace");
-            var table = JObject.Parse("{stats:{total_texts:1},texts:{'1330098002':{zh:'内部状态',en:'unstable',ja:'不安定',ko:'불안정'}}}");
-            foreach (var pair in new Dictionary<string, string>
-                { ["CHS"] = "内部状态", ["EN"] = "unstable", ["JP"] = "不安定", ["KR"] = "불안정" })
+            const string old = "https://raw.githubusercontent.com/mc-ctrl/SilverPalaceWiki/main/WikiOutput/commissions_dialogues.json";
+            var config = new GameConfig
             {
-                Assert.AreEqual("https://raw.githubusercontent.com/mc-ctrl/SilverPalaceWiki/main/WikiOutput/commissions_dialogues.json",
-                    config.GetDownloadUrl(pair.Key, false));
-                Assert.AreEqual(pair.Value, StoryTextMapSource.Extract(table, "SilverPalace", pair.Key)["1330098002"]);
+                RepoUrl = "https://github.com/mc-ctrl/SilverPalaceWiki/commits/main.atom",
+                InputUrlTemplate = old, OutputUrlTemplate = old
+            };
+            Assert.IsTrue(GameConfigStore.MigrateKnownRepository("SilverPalace", config));
+            Assert.IsFalse(GameConfigStore.MigrateKnownRepository("SilverPalace", config));
+            var fresh = StoryTextMapSource.CreateConfig("SilverPalace");
+            Assert.AreEqual(fresh.RepoUrl, config.RepoUrl);
+            foreach (var pair in new Dictionary<string, string>
+                { ["CHS"] = "zh", ["EN"] = "en", ["JP"] = "ja", ["KR"] = "ko" })
+            {
+                string url = fresh.GetDownloadUrl(pair.Key);
+                StringAssert.EndsWith(url, "/BinData/c_scenario_" + pair.Value + ".json");
+                Assert.AreEqual(url, config.GetDownloadUrl(pair.Key, false));
+                Assert.IsTrue(SilverPalaceTextMapSource.IsBuiltIn(new System.Uri(url), pair.Key));
             }
+
+            var custom = new GameConfig { InputUrlTemplate = old, OutputUrlTemplate = "https://example.com/custom" };
+            Assert.IsTrue(GameConfigStore.MigrateKnownRepository("SilverPalace", custom));
+            Assert.AreEqual("https://example.com/custom", custom.OutputUrlTemplate);
             Assert.IsFalse(GameConfigStore.SupportsLanguage("SilverPalace", "CHT"));
-            table["stats"]["total_texts"] = 2;
-            Assert.ThrowsExactly<InvalidDataException>(() => StoryTextMapSource.Extract(table, "SilverPalace", "JP"));
-            table["stats"]["total_texts"] = 1;
-            table["texts"]["1330098002"]["ja"] = null;
-            Assert.ThrowsExactly<InvalidDataException>(() => StoryTextMapSource.Extract(table, "SilverPalace", "JP"));
+        }
+
+        [TestMethod]
+        public void SilverPalaceRequiresConsistentChapterLists()
+        {
+            var tree = new JArray();
+            foreach (string locale in new[] { "zh", "en", "ja", "ko" })
+            {
+                foreach (string chapter in new[] { "c_scenario_chapter703", "c_scenario", "c_other" })
+                    tree.Add(new JObject { ["type"] = "blob", ["path"] = chapter + "_" + locale + ".json" });
+            }
+            var root = new JObject { ["tree"] = tree, ["truncated"] = false };
+            CollectionAssert.AreEqual(new[] { "c_scenario", "c_scenario_chapter703" },
+                SilverPalaceTextMapSource.ReadChapters(new StringReader(root.ToString())));
+            root["truncated"] = true;
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                SilverPalaceTextMapSource.ReadChapters(new StringReader(root.ToString())));
+            root["truncated"] = false;
+            tree.RemoveAt(0);
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                SilverPalaceTextMapSource.ReadChapters(new StringReader(root.ToString())));
+        }
+
+        [TestMethod]
+        public void SilverPalacePreservesChapterCollisionsAndRejectsMalformedRows()
+        {
+            var map = new Dictionary<string, string>();
+            var rows = JArray.Parse("[{ID:1667057002,TransInfo:'这次由你来重启好吗？'},{ID:2},{ID:3,TransInfo:' '}]");
+            Assert.AreEqual(2, SilverPalaceTextMapSource.MergeChapter(map, "c_scenario_chapter703", rows));
+            Assert.AreEqual("这次由你来重启好吗？", map["1667057002"]);
+            SilverPalaceTextMapSource.MergeChapter(map, "c_scenario_chapter001", JArray.Parse("[{ID:550001001,TransInfo:'A'}]"));
+            SilverPalaceTextMapSource.MergeChapter(map, "c_scenario_chapter800", JArray.Parse("[{ID:550001001,TransInfo:'B'}]"));
+            Assert.AreEqual(3, map.Count);
+            foreach (var invalid in new[] { "[]", "[{ID:1}]", "[{ID:1,TransInfo:null}]", "[{ID:1667057002,TransInfo:'other'}]" })
+                Assert.ThrowsExactly<InvalidDataException>(() =>
+                    SilverPalaceTextMapSource.MergeChapter(map, "c_scenario", JArray.Parse(invalid)));
         }
 
         [TestMethod]
