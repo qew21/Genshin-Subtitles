@@ -154,6 +154,7 @@
     <Compile Include="TestOptimizedMatcherCache.cs" />
     <Compile Include="TestOptimizedMatcherMultilineFallback.cs" />
     <Compile Include="TestBilingualTextSearchMatcher.cs" />
+    <Compile Include="TestFavorites.cs" />
     <Compile Include="TestTextSearchLookupCache.cs" />
     <Compile Include="TestTextSearchWindowCancellation.cs" />
     <Compile Include="TestUpdateChecker.cs" />

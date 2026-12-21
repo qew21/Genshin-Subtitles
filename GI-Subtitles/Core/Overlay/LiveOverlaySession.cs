@@ -755,6 +755,7 @@ namespace GI_Subtitles.Core.Overlay
             PersistExtraPathDisplays();
             PersistExtraPathScans();
             _appliedGame = normalized;
+            SetDialogueLanguages(null, null, null);
             if (_pairStore != null)
             {
                 _pairStore.SwitchGame(normalized);

@@ -215,6 +215,28 @@ namespace GI_Subtitles.Core.Overlay
             }
         }
 
+        private string _sourceLanguage;
+        private string _targetLanguages;
+        internal Favorites.Dialogue LatestDialogue { get; private set; }
+
+        internal void SetDialogueLanguages(string input, string output, string second)
+        {
+            string targets = string.IsNullOrWhiteSpace(second) ? output : output + " + " + second;
+            if (_sourceLanguage != input || _targetLanguages != targets)
+                LatestDialogue = null;
+            _sourceLanguage = input;
+            _targetLanguages = targets;
+        }
+
+        internal void ShowFavoriteHint(string resourceKey)
+        {
+            HintResourceKey = resourceKey;
+            HintFormatArguments = null;
+            HintVisible = true;
+            _hintExpiresAt = _utcNow().AddMilliseconds(HintDurationMs);
+            HintChanged?.Invoke(this, EventArgs.Empty);
+        }
+
         private void WriteOperatorAction(
             OperatorJob job,
             int? pairOrdinal,
@@ -415,6 +437,13 @@ namespace GI_Subtitles.Core.Overlay
                 detectionMiss,
                 matchMiss,
                 isRepeat);
+            // Capture the context at recognition time, before game or language switches.
+            if (!detectionMiss && !matchMiss)
+            {
+                row.FavoriteText = Favorites.Dialogue.Capture(AppliedGame, _sourceLanguage, _targetLanguages,
+                    original, translation, LatestDialogue);
+                if (row.FavoriteText != null) LatestDialogue = row.FavoriteText;
+            }
             _activityLog.Add(row);
 
             int removedCount = _activityLog.Count - MaxActivityLogRows;

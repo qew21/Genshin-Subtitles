@@ -1565,6 +1565,8 @@ namespace GI_Subtitles.Views
                             _readyMatchInput = inputLanguage;
                             _readyMatchOutput = outputLanguage;
                             _readyMatchOutput2 = outputLanguage2;
+                            if (_overlaySession.AppliedGame == game)
+                                _overlaySession.SetDialogueLanguages(inputLanguage, outputLanguage, outputLanguage2);
                             if (Config.Get<bool>("Debug", false))
                             {
                                 Logger.Log.Info(
@@ -2742,10 +2744,10 @@ namespace GI_Subtitles.Views
         }
 
         // Modify the InitializeHotkeys method
-        public void InitializeHotkeys()
+        public void InitializeHotkeys(bool reset = false)
         {
             // Load the hotkeys from the settings
-            var settings = HotkeySettingsManager.LoadSettings();
+            var settings = reset ? HotkeySettingsManager.GetDefaultSettings() : HotkeySettingsManager.LoadSettings();
 
             // Create the available key list (A-Z)
             var availableKeys = Enumerable.Range(65, 26).Select(c => (char)c).ToList();
@@ -2771,6 +2773,7 @@ namespace GI_Subtitles.Views
                         Id = h.Id,
                         Description = string.IsNullOrEmpty(localizedDescription) ? h.Description : localizedDescription,
                         IsCtrl = h.IsCtrl,
+                        IsAlt = h.IsAlt,
                         IsShift = h.IsShift,
                         SelectedKey = h.SelectedKey,
                         AvailableKeys = availableKeys
@@ -2787,14 +2790,27 @@ namespace GI_Subtitles.Views
         }
 
         // Modify the SaveButton_Click method, add the function to save to the file
+        private bool TrySaveHotkeys(HotkeySettings settings)
+        {
+            try
+            {
+                HotkeySettingsManager.SaveSettings(settings);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                System.Windows.MessageBox.Show(ex.Message, "Cannot save hotkey settings", MessageBoxButton.OK, MessageBoxImage.Error);
+                return false;
+            }
+        }
+
         private void SaveButton_Click(object sender, RoutedEventArgs e)
         {
-            // Verify each hotkey: must contain Ctrl or Shift
             foreach (var hotkey in _hotkeys)
             {
-                if (!hotkey.IsCtrl && !hotkey.IsShift)
+                if (!hotkey.IsCtrl && !hotkey.IsShift && !hotkey.IsAlt)
                 {
-                    System.Windows.MessageBox.Show($"The hotkey \"{hotkey.Description}\" must contain Ctrl or Shift.",
+                    System.Windows.MessageBox.Show($"The hotkey \"{hotkey.Description}\" must contain Ctrl, Alt or Shift.",
                                     "Invalid hotkey", MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
@@ -2825,12 +2841,13 @@ namespace GI_Subtitles.Views
                     Id = h.Id,
                     Description = h.Description,
                     IsCtrl = h.IsCtrl,
+                    IsAlt = h.IsAlt,
                     IsShift = h.IsShift,
                     SelectedKey = h.SelectedKey
                 }).ToList()
             };
 
-            HotkeySettingsManager.SaveSettings(settings);
+            if (!TrySaveHotkeys(settings)) return;
             RegisterAllHotkeys();
 
             System.Windows.MessageBox.Show("Hotkey settings saved.", "Save successful",
@@ -2888,6 +2905,8 @@ namespace GI_Subtitles.Views
         {
             uint modifiers = 0;
             if (hotkey.IsCtrl) modifiers |= MOD_CTRL;
+            if (hotkey.IsAlt) modifiers |= 0x0001;
+            if (hotkey.Id == HotkeySettingsManager.FavoriteId) modifiers |= 0x4000; // MOD_NOREPEAT
             if (hotkey.IsShift) modifiers |= MOD_SHIFT;
 
             // Use this custom conversion method
@@ -2917,7 +2936,8 @@ namespace GI_Subtitles.Views
             if (System.Windows.MessageBox.Show("Are you sure you want to restore the default hotkey settings?", "Confirm restore default",
                                MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
             {
-                InitializeHotkeys();
+                if (!TrySaveHotkeys(HotkeySettingsManager.GetDefaultSettings())) return;
+                InitializeHotkeys(reset: true);
                 RegisterAllHotkeys();
             }
         }
@@ -3455,6 +3475,11 @@ namespace GI_Subtitles.Views
             };
             colorWindow.ShowDialog();
             SubtitleStylePreview.Foreground = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["SubtitleForegroundBrush"];
+        }
+
+        private void Favorites_Click(object sender, RoutedEventArgs e)
+        {
+            FavoritesWindow.Open(_mainWindow, _supportedGames);
         }
 
         private void TextSearch_Click(object sender, RoutedEventArgs e)

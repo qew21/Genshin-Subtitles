@@ -358,4 +358,25 @@ If we leave before sunrise, we should reach the old observatory by nightfall.</s
     <sys:String x:Key="Config_CaptureDwm" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM ゲームウィンドウ（既定）</sys:String>
     <sys:String x:Key="Config_CaptureLegacy" xmlns:sys="clr-namespace:System;assembly=mscorlib">画面キャプチャ（従来方式）</sys:String>
     <sys:String x:Key="Config_CaptureHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM は枠を表示せずゲームウィンドウを取得します。互換性に問題がある場合は従来方式に切り替えてください。従来方式ではゲームに重なる他のウィンドウも映ります。変更はすぐに反映されます。</sys:String>
+    <sys:String x:Key="Hotkey_9007_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">直前に一致した字幕を保存</sys:String>
+    <sys:String x:Key="Favorites_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入り</sys:String>
+    <sys:String x:Key="Favorites_Add" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入りに追加</sys:String>
+    <sys:String x:Key="Favorites_None" xmlns:sys="clr-namespace:System;assembly=mscorlib">一致した字幕はまだありません</sys:String>
+    <sys:String x:Key="Favorites_Saved" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入りに追加しました</sys:String>
+    <sys:String x:Key="Favorites_Exists" xmlns:sys="clr-namespace:System;assembly=mscorlib">保存済みです</sys:String>
+    <sys:String x:Key="Favorites_Error" xmlns:sys="clr-namespace:System;assembly=mscorlib">保存できません。お気に入りのデータベースまたはログをご確認ください。</sys:String>
+    <sys:String x:Key="Favorites_Search" xmlns:sys="clr-namespace:System;assembly=mscorlib">原文・訳文・ゲームで検索</sys:String>
+    <sys:String x:Key="Favorites_Games" xmlns:sys="clr-namespace:System;assembly=mscorlib">すべてのゲーム</sys:String>
+    <sys:String x:Key="Favorites_Pairs" xmlns:sys="clr-namespace:System;assembly=mscorlib">すべての言語ペア</sys:String>
+    <sys:String x:Key="Favorites_Empty" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入りはまだありません</sys:String>
+    <sys:String x:Key="Favorites_EmptyHint" xmlns:sys="clr-namespace:System;assembly=mscorlib">ショートカット、アクティビティログ、テキスト検索から字幕を追加できます。</sys:String>
+    <sys:String x:Key="Favorites_NoResults" xmlns:sys="clr-namespace:System;assembly=mscorlib">該当するお気に入りがありません</sys:String>
+    <sys:String x:Key="Favorites_Reset" xmlns:sys="clr-namespace:System;assembly=mscorlib">絞り込みを解除</sys:String>
+    <sys:String x:Key="Favorites_Copy" xmlns:sys="clr-namespace:System;assembly=mscorlib">両方をコピー</sys:String>
+    <sys:String x:Key="Favorites_Copied" xmlns:sys="clr-namespace:System;assembly=mscorlib">原文と訳文をコピーしました</sys:String>
+    <sys:String x:Key="Favorites_Remove" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入りから削除</sys:String>
+    <sys:String x:Key="Favorites_Confirm" xmlns:sys="clr-namespace:System;assembly=mscorlib">この字幕をお気に入りから削除しますか？</sys:String>
+    <sys:String x:Key="Favorites_Count" xmlns:sys="clr-namespace:System;assembly=mscorlib">{1} 件中 {0} 件を表示</sys:String>
+    <sys:String x:Key="Favorites_Recent" xmlns:sys="clr-namespace:System;assembly=mscorlib">新しい順</sys:String>
+    <sys:String x:Key="Favorites_Retry" xmlns:sys="clr-namespace:System;assembly=mscorlib">再読み込み</sys:String>
 </ResourceDictionary>

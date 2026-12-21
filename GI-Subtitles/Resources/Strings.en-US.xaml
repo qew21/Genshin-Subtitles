@@ -357,4 +357,25 @@
     <sys:String x:Key="Config_CaptureDwm" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM game window (default)</sys:String>
     <sys:String x:Key="Config_CaptureLegacy" xmlns:sys="clr-namespace:System;assembly=mscorlib">Screen capture (legacy)</sys:String>
     <sys:String x:Key="Config_CaptureHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM captures the game window without a capture border. Switch to legacy capture if needed; it includes other windows covering the game. Changes apply immediately.</sys:String>
+    <sys:String x:Key="Hotkey_9007_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">Save last matched subtitle</sys:String>
+    <sys:String x:Key="Favorites_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">Favorites</sys:String>
+    <sys:String x:Key="Favorites_Add" xmlns:sys="clr-namespace:System;assembly=mscorlib">Save dialogue</sys:String>
+    <sys:String x:Key="Favorites_None" xmlns:sys="clr-namespace:System;assembly=mscorlib">No matched subtitle yet</sys:String>
+    <sys:String x:Key="Favorites_Saved" xmlns:sys="clr-namespace:System;assembly=mscorlib">Saved to favorites</sys:String>
+    <sys:String x:Key="Favorites_Exists" xmlns:sys="clr-namespace:System;assembly=mscorlib">Already saved</sys:String>
+    <sys:String x:Key="Favorites_Error" xmlns:sys="clr-namespace:System;assembly=mscorlib">Could not save. Check the favorites database or log.</sys:String>
+    <sys:String x:Key="Favorites_Search" xmlns:sys="clr-namespace:System;assembly=mscorlib">Search dialogue, translation or game</sys:String>
+    <sys:String x:Key="Favorites_Games" xmlns:sys="clr-namespace:System;assembly=mscorlib">All games</sys:String>
+    <sys:String x:Key="Favorites_Pairs" xmlns:sys="clr-namespace:System;assembly=mscorlib">All language pairs</sys:String>
+    <sys:String x:Key="Favorites_Empty" xmlns:sys="clr-namespace:System;assembly=mscorlib">No favorites yet</sys:String>
+    <sys:String x:Key="Favorites_EmptyHint" xmlns:sys="clr-namespace:System;assembly=mscorlib">Use the save hotkey or add dialogue from the activity log or text search.</sys:String>
+    <sys:String x:Key="Favorites_NoResults" xmlns:sys="clr-namespace:System;assembly=mscorlib">No matching favorites</sys:String>
+    <sys:String x:Key="Favorites_Reset" xmlns:sys="clr-namespace:System;assembly=mscorlib">Clear filters</sys:String>
+    <sys:String x:Key="Favorites_Copy" xmlns:sys="clr-namespace:System;assembly=mscorlib">Copy both</sys:String>
+    <sys:String x:Key="Favorites_Copied" xmlns:sys="clr-namespace:System;assembly=mscorlib">Copied both texts</sys:String>
+    <sys:String x:Key="Favorites_Remove" xmlns:sys="clr-namespace:System;assembly=mscorlib">Remove</sys:String>
+    <sys:String x:Key="Favorites_Confirm" xmlns:sys="clr-namespace:System;assembly=mscorlib">Remove this dialogue from favorites?</sys:String>
+    <sys:String x:Key="Favorites_Count" xmlns:sys="clr-namespace:System;assembly=mscorlib">Showing {0} of {1}</sys:String>
+    <sys:String x:Key="Favorites_Recent" xmlns:sys="clr-namespace:System;assembly=mscorlib">Newest first</sys:String>
+    <sys:String x:Key="Favorites_Retry" xmlns:sys="clr-namespace:System;assembly=mscorlib">Reload</sys:String>
 </ResourceDictionary>

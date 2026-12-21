@@ -25,6 +25,7 @@ namespace GI_Subtitles.Core.Input
     /// </summary>
     public static class HotkeySettingsManager
     {
+        public const int FavoriteId = 9007;
         private static string _settingsPath = Path.Combine(
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GI-Subtitles"), "hotkeySettings.xml");
 
@@ -53,7 +54,7 @@ namespace GI_Subtitles.Core.Input
             }
         }
 
-        private static void MergeMissingDefaults(HotkeySettings settings)
+        internal static void MergeMissingDefaults(HotkeySettings settings)
         {
             if (settings == null)
             {
@@ -76,15 +77,16 @@ namespace GI_Subtitles.Core.Input
 
         public static void SaveSettings(HotkeySettings settings)
         {
+            Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath));
+            string temp = _settingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                using (var writer = new StreamWriter(_settingsPath))
-                {
-                    var serializer = new XmlSerializer(typeof(HotkeySettings));
-                    serializer.Serialize(writer, settings);
-                }
+                using (var writer = new StreamWriter(temp))
+                    new XmlSerializer(typeof(HotkeySettings)).Serialize(writer, settings);
+                if (File.Exists(_settingsPath)) File.Replace(temp, _settingsPath, null);
+                else File.Move(temp, _settingsPath);
             }
-            catch { /* Handle save errors */ }
+            finally { File.Delete(temp); }
         }
 
         private static string GetLocalizedString(string resourceKey, string fallback)
@@ -108,7 +110,7 @@ namespace GI_Subtitles.Core.Input
             return fallback;
         }
 
-        private static HotkeySettings GetDefaultSettings()
+        internal static HotkeySettings GetDefaultSettings()
         {
             return new HotkeySettings
             {
@@ -138,6 +140,11 @@ namespace GI_Subtitles.Core.Input
                     {
                         Id = 9004, IsCtrl = true, IsShift = true, SelectedKey = 'F',
                         Description = GetLocalizedString("Hotkey_9004_Description", "刷新当前字幕并重新播放语音")
+                    },
+                    new HotkeyData
+                    {
+                        Id = FavoriteId, IsCtrl = true, IsAlt = true, SelectedKey = 'S',
+                        Description = GetLocalizedString("Hotkey_9007_Description", "收藏最近匹配的字幕")
                     },
                     new HotkeyData
                     {
@@ -195,6 +202,8 @@ namespace GI_Subtitles.Core.Input
             }
         }
 
+        public bool IsAlt { get; set; }
+
         public bool IsShift
         {
             get => _isShift;
@@ -246,6 +255,7 @@ namespace GI_Subtitles.Core.Input
         {
             var parts = new List<string>();
             if (IsCtrl) parts.Add("Ctrl");
+            if (IsAlt) parts.Add("Alt");
             if (IsShift) parts.Add("Shift");
             parts.Add(SelectedKey.ToString());
             return string.Join("+", parts);

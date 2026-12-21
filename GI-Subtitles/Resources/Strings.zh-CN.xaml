@@ -366,4 +366,25 @@ If we leave before sunrise, we should reach the old observatory by nightfall. Bu
     <sys:String x:Key="Config_CaptureDwm" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM 游戏窗口（默认）</sys:String>
     <sys:String x:Key="Config_CaptureLegacy" xmlns:sys="clr-namespace:System;assembly=mscorlib">屏幕截图（旧方式）</sys:String>
     <sys:String x:Key="Config_CaptureHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM 直接采集游戏窗口，不显示采集边框。兼容性有问题时可切换旧方式；旧方式会采到遮挡游戏的其他窗口。切换后立即生效。</sys:String>
+    <sys:String x:Key="Hotkey_9007_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">收藏最近匹配的字幕</sys:String>
+    <sys:String x:Key="Favorites_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">收藏夹</sys:String>
+    <sys:String x:Key="Favorites_Add" xmlns:sys="clr-namespace:System;assembly=mscorlib">收藏这句</sys:String>
+    <sys:String x:Key="Favorites_None" xmlns:sys="clr-namespace:System;assembly=mscorlib">还没有匹配成功的字幕</sys:String>
+    <sys:String x:Key="Favorites_Saved" xmlns:sys="clr-namespace:System;assembly=mscorlib">已加入收藏夹</sys:String>
+    <sys:String x:Key="Favorites_Exists" xmlns:sys="clr-namespace:System;assembly=mscorlib">这句已收藏</sys:String>
+    <sys:String x:Key="Favorites_Error" xmlns:sys="clr-namespace:System;assembly=mscorlib">无法保存收藏，请在收藏夹中检查数据库或查看日志</sys:String>
+    <sys:String x:Key="Favorites_Search" xmlns:sys="clr-namespace:System;assembly=mscorlib">搜索原文、译文或游戏</sys:String>
+    <sys:String x:Key="Favorites_Games" xmlns:sys="clr-namespace:System;assembly=mscorlib">全部游戏</sys:String>
+    <sys:String x:Key="Favorites_Pairs" xmlns:sys="clr-namespace:System;assembly=mscorlib">全部语言组合</sys:String>
+    <sys:String x:Key="Favorites_Empty" xmlns:sys="clr-namespace:System;assembly=mscorlib">还没有收藏</sys:String>
+    <sys:String x:Key="Favorites_EmptyHint" xmlns:sys="clr-namespace:System;assembly=mscorlib">使用收藏快捷键，或从活动日志和文本搜索中收藏对白。</sys:String>
+    <sys:String x:Key="Favorites_NoResults" xmlns:sys="clr-namespace:System;assembly=mscorlib">没有符合条件的收藏</sys:String>
+    <sys:String x:Key="Favorites_Reset" xmlns:sys="clr-namespace:System;assembly=mscorlib">清除筛选</sys:String>
+    <sys:String x:Key="Favorites_Copy" xmlns:sys="clr-namespace:System;assembly=mscorlib">复制双语</sys:String>
+    <sys:String x:Key="Favorites_Copied" xmlns:sys="clr-namespace:System;assembly=mscorlib">已复制双语内容</sys:String>
+    <sys:String x:Key="Favorites_Remove" xmlns:sys="clr-namespace:System;assembly=mscorlib">取消收藏</sys:String>
+    <sys:String x:Key="Favorites_Confirm" xmlns:sys="clr-namespace:System;assembly=mscorlib">确定从收藏夹移除这条对白吗？</sys:String>
+    <sys:String x:Key="Favorites_Count" xmlns:sys="clr-namespace:System;assembly=mscorlib">显示 {0} / {1} 条</sys:String>
+    <sys:String x:Key="Favorites_Recent" xmlns:sys="clr-namespace:System;assembly=mscorlib">最近收藏在前</sys:String>
+    <sys:String x:Key="Favorites_Retry" xmlns:sys="clr-namespace:System;assembly=mscorlib">重新加载</sys:String>
 </ResourceDictionary>

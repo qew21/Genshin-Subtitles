@@ -7522,6 +7522,11 @@ namespace GI_Subtitles.Views
                     RequestForceRefreshCurrentSubtitle();
                     handled = true;
                 }
+                else if (wParam.ToInt32() == Core.Input.HotkeySettingsManager.FavoriteId)
+                {
+                    _overlaySession.ShowFavoriteHint(FavoritesWindow.Save(_overlaySession.LatestDialogue));
+                    handled = true;
+                }
                 else if (wParam.ToInt32() == HOTKEY_ID_PLAYBACK_SPEED)
                 {
                     CycleVoicePlaybackSpeed();

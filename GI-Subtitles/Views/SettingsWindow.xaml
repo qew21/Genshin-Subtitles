@@ -574,7 +574,7 @@
 
                         <!-- Action buttons -->
                         <WrapPanel Grid.Row="2" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Button x:Name="SyncButton" Style="{StaticResource PrimaryButton}" 
+                            <Button x:Name="SyncButton" Visibility="Collapsed" Style="{StaticResource PrimaryButton}"
                                     Content="{DynamicResource Btn_Sync}" Click="SyncButton_Click"
                                     ToolTip="{DynamicResource Help_Sync}"/>
                             <Button x:Name="DownloadButton" Style="{StaticResource PrimaryButton}"
@@ -592,6 +592,8 @@
                             <Button x:Name="TextSearchButton" Style="{StaticResource PrimaryButton}"
                                     Content="{DynamicResource Btn_TextSearch}" Click="TextSearch_Click"
                                     ToolTip="{DynamicResource TextSearch_Description}"/>
+                            <Button Style="{StaticResource PrimaryButton}" Click="Favorites_Click"
+                                    Content="{DynamicResource Favorites_Title}"/>
                         </WrapPanel>
                     </Grid>
                 </ScrollViewer>
@@ -618,6 +620,7 @@
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                                                     Margin="10,0,0,0">
                                             <CheckBox Content="Ctrl" IsChecked="{Binding IsCtrl}" Margin="0,0,12,0"/>
+                                            <CheckBox Content="Alt" IsChecked="{Binding IsAlt}" Margin="0,0,12,0"/>
                                             <CheckBox Content="Shift" IsChecked="{Binding IsShift}" Margin="0,0,12,0"/>
                                             <ComboBox ItemsSource="{Binding AvailableKeys}" SelectedItem="{Binding SelectedKey}"
                                                       Width="86"/>
