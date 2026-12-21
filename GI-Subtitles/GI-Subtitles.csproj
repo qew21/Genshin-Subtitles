@@ -206,6 +206,7 @@
     <Compile Include="Services\OCR\ImageProcessor.cs" />
     <Compile Include="Services\Audio\LocalVoiceFileResolver.cs" />
     <Compile Include="Services\OCR\DialogueOptionDetector.cs" />
+    <Compile Include="Services\OCR\DialogueOptionSnapshot.cs" />
     <Compile Include="Services\OCR\DarkScreenSubtitleDetector.cs" />
     <Compile Include="Core\UI\INotifyIcon.cs" />
     <Compile Include="Services\Translation\OptimizedMatcher.cs" />
@@ -272,6 +273,7 @@
       <DependentUpon>Views\MainWindow.xaml</DependentUpon>
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="Views\OverlayGeometry.cs" />
     <Compile Include="Views\OverlayHintChrome.cs" />
     <Compile Include="Views\ActivityLogResultTagColors.cs" />
     <Page Include="Resources\Strings.en-US.xaml">

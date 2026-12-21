@@ -96,8 +96,6 @@ namespace GI_Subtitles.Views
         private const int DebugSamplingMaxLineCells = 46;
         private const long DebugOverlayMaxFilterPixels = 220000;
         private const long DebugOverlayMaxFastFilterPixels = 400000;
-        private const double DebugSamplingHorizontalMargin = 8;
-        private const double DebugSamplingBottomMargin = 5;
         private const double DebugSamplingPanelWidth = 350;
         // Sampling runs every ~400 ms here; leave margin for timer jitter so each changed frame is eligible.
         private const int UnstableSubtitleOcrIntervalMs = 300;
@@ -206,8 +204,52 @@ namespace GI_Subtitles.Views
         readonly string server = Config.Get<string>("Server", "https://mp3.2langs.com/download");
         readonly string token = Config.Get<string>("Token", "ENGI");
         readonly int distant = Config.Get<int>("Distant", 3);
-        [DllImport("user32.dll", CharSet = CharSet.Auto)]
-        public static extern int SetWindowPos(IntPtr hWnd, int hWndInsertAfter, int x, int y, int Width, int Height, int flags);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hwnd);
+        private IntPtr _lastOverlayForeground;
+        private bool _reportedOverlayFailure;
+        private bool _hasVisibleSubtitle;
+
+        private void RaiseOverlay(string reason)
+        {
+            if (_recognitionClosing) return;
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+
+            const int wsExTopmost = 0x8;
+            IntPtr foreground = GetForegroundWindow();
+            if (reason == "tick" && foreground == _lastOverlayForeground &&
+                (GetWindowLong(hwnd, GwlExStyle) & wsExTopmost) != 0 &&
+                WindowState != WindowState.Minimized && !_reportedOverlayFailure) return;
+
+            _lastOverlayForeground = foreground;
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+                QueueDisplayRefresh();
+            }
+            const uint noSize = 1, noMove = 2, noActivate = 0x10;
+            bool raised = OverlayGeometry.SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, noSize | noMove | noActivate);
+            int error = raised ? 0 : Marshal.GetLastWin32Error();
+            bool topmost = (GetWindowLong(hwnd, GwlExStyle) & wsExTopmost) != 0;
+            bool visible = IsWindowVisible(hwnd);
+            bool failed = !raised || !topmost || !visible || Opacity == 0;
+            if (failed && _reportedOverlayFailure && reason == "tick") return;
+            _reportedOverlayFailure = failed;
+            string rect = OverlayGeometry.GetWindowRect(hwnd, out OverlayGeometry.Bounds r)
+                ? $"{r.Left},{r.Top},{r.Right},{r.Bottom}"
+                : $"error={Marshal.GetLastWin32Error()}";
+            string message = $"[Overlay] reason={reason} hwnd={hwnd} foreground={foreground} " +
+                $"topmost={topmost} visible={visible} opacity={Opacity} rect={rect} win32Error={error} " +
+                $"desktop={SystemInformation.VirtualScreen} canvasDip={OverlayCanvas.RenderSize} " +
+                $"dpi={VisualTreeHelper.GetDpi(OverlayCanvas).PixelsPerInchX:F0} " +
+                $"running={_overlaySession.RecognitionRunning} debugPanel={DebugSamplingPanel.Visibility} " +
+                $"subtitle={SubtitleText.Visibility} outlines={_overlaySession.PreviewOutlines.Count}";
+            if (failed) Logger.Log.Warn(message);
+            else Logger.Log.Info(message);
+        }
         [DllImport("User32.dll")]
         private static extern int GetDpiForSystem();
         [DllImport("user32.dll", SetLastError = true)]
@@ -307,7 +349,7 @@ namespace GI_Subtitles.Views
             Interval = TimeSpan.FromMilliseconds(350)
         };
         private DateTime _lastDialogueOptionScanTime = DateTime.MinValue;
-        private string _lastDialogueOptionHash;
+        private DialogueOptionSnapshot _dialogueOptionSnapshot;
         private List<DialogueOptionCandidate> _lastDialogueOptions = new List<DialogueOptionCandidate>();
         private int _dialogueOptionMissCount;
         private static readonly TimeSpan DialogueOptionScanInterval =
@@ -322,7 +364,6 @@ namespace GI_Subtitles.Views
         private Bitmap _darkScreenBitmap;
         private Mat _darkScreenMat;
         private string _darkScreenPendingHash;
-        private Bitmap _dialogueOptionBitmap;
         private Mat _dialogueOptionMat;
         private System.Drawing.Point _dialogueOptionOrigin;
         private double _dialogueOptionConfidence;
@@ -585,6 +626,7 @@ namespace GI_Subtitles.Views
 #endif
             DragButton.Visibility = Visibility.Collapsed;
             SourceInitialized += (s, e) => ApplyOverlayClickThrough();
+            DpiChanged += (s, e) => QueueDisplayRefresh();
         }
 
         public event EventHandler DebugSamplingOverlayEnabledChanged;
@@ -621,6 +663,7 @@ namespace GI_Subtitles.Views
             }
 
             UpdateDebugSamplingOverlayVisibility();
+            if (IsDebugSamplingOverlayActive) RaiseOverlay("debug");
             DebugSamplingOverlayEnabledChanged?.Invoke(this, EventArgs.Empty);
         }
 
@@ -710,8 +753,19 @@ namespace GI_Subtitles.Views
                 return;
             }
 
-            Canvas.SetLeft(DebugSamplingPanel, DebugSamplingHorizontalMargin);
-            Canvas.SetTop(DebugSamplingPanel, GetDebugSamplingPanelTop());
+            if (PresentationSource.FromVisual(OverlayCanvas) == null) return;
+            var screen = OverlayGeometry.ToCanvas(OverlayCanvas, ResolveOverlayScreen());
+            var anchor = OverlayGeometry.DebugAnchor(screen, DebugSamplingPanel.Height);
+            double left = anchor.X;
+            double panelTop = anchor.Y;
+            if (Canvas.GetLeft(DebugSamplingPanel) != left || Canvas.GetTop(DebugSamplingPanel) != panelTop)
+            {
+                // Moving between displays changes the OCR exclusion mask even if the
+                // panel itself did not resize. Read its screen bounds after layout.
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(UpdateDebugCaptureMaskBounds));
+            }
+            Canvas.SetLeft(DebugSamplingPanel, left);
+            Canvas.SetTop(DebugSamplingPanel, panelTop);
             if (_debugSamplingMinimized)
             {
                 DebugSamplingMinimizeButton.Width = 36;
@@ -721,15 +775,13 @@ namespace GI_Subtitles.Views
                 DebugSamplingMinimizeButton.Template = TryFindResource("DebugRestoreButtonTemplate") as ControlTemplate;
                 DebugSamplingMinimizeButton.ToolTip = TryFindResource("Debug_RestoreTooltip") as string
                     ?? "Restore debug panel";
-                Canvas.SetLeft(DebugSamplingMinimizeButton, DebugSamplingHorizontalMargin);
+                Canvas.SetLeft(DebugSamplingMinimizeButton, left);
                 Canvas.SetTop(
                     DebugSamplingMinimizeButton,
-                    Math.Max(
-                        0,
-                        OverlayCanvas.ActualHeight - DebugSamplingMinimizeButton.Height - DebugSamplingBottomMargin));
+                    OverlayGeometry.DebugAnchor(screen, DebugSamplingMinimizeButton.Height).Y);
                 Canvas.SetLeft(
                     DebugSamplingSettingsButton,
-                    DebugSamplingHorizontalMargin + DebugSamplingMinimizeButton.Width + 4);
+                    left + DebugSamplingMinimizeButton.Width + 4);
                 Canvas.SetTop(
                     DebugSamplingSettingsButton,
                     Canvas.GetTop(DebugSamplingMinimizeButton) +
@@ -744,8 +796,7 @@ namespace GI_Subtitles.Views
             DebugSamplingMinimizeButton.Template = TryFindResource("DebugControlButtonTemplate") as ControlTemplate;
             DebugSamplingMinimizeButton.ToolTip = TryFindResource("Debug_MinimizeTooltip") as string
                 ?? "Minimize debug panel";
-            double panelTop = GetDebugSamplingPanelTop();
-            double closeLeft = DebugSamplingHorizontalMargin + DebugSamplingPanelWidth -
+            double closeLeft = left + DebugSamplingPanelWidth -
                 DebugSamplingCloseButton.Width - 6;
             Canvas.SetLeft(DebugSamplingCloseButton, closeLeft);
             Canvas.SetTop(DebugSamplingCloseButton, panelTop + 3);
@@ -778,13 +829,6 @@ namespace GI_Subtitles.Views
                     ?? "Process CPU / memory unavailable";
                 Logger.Log.Debug($"Unable to read process resource usage: {ex.Message}");
             }
-        }
-
-        private double GetDebugSamplingPanelTop()
-        {
-            return Math.Max(
-                0,
-                OverlayCanvas.ActualHeight - DebugSamplingPanel.Height - DebugSamplingBottomMargin);
         }
 
         private void UpdateDebugCaptureMaskBounds()
@@ -1360,6 +1404,10 @@ namespace GI_Subtitles.Views
             };
             CleanupOldUpdatePackages();
             _ = CheckForUpdateAsync();
+            // OpenSettings runs a modal dispatcher. Preview and adjustment must
+            // already be visible while first-run setup is still open.
+            SizeOverlayToVirtualScreen();
+            this.Opacity = 1;
             bool settingsOpenedAtStartup = false;
             if (!data.FileExists())
             {
@@ -1432,13 +1480,9 @@ namespace GI_Subtitles.Views
 
             _dragHandleTimer.Start();
 
-            SetWindowPos(new WindowInteropHelper(this).Handle, -1, 0, 0, 0, 0, 1 | 2);
-            SizeOverlayToVirtualScreen();
             ApplyPairOverlay();
             UpdateDebugSamplingOverlayVisibility();
-
-            // Show the main window only after initialization is complete, so users don't see a half‑rendered UI.
-            this.Opacity = 1;
+            RaiseOverlay("loaded");
             if (debug)
             {
                 Logger.Log.Info(
@@ -2207,8 +2251,9 @@ namespace GI_Subtitles.Views
 
         public void UpdateWindowPosition()
         {
-            SizeOverlayToVirtualScreen();
             ApplyPairOverlay();
+            if (!_regionDragging) ApplyOutlines();
+            UpdateDragHandle();
             UpdateDebugCaptureMaskBounds();
             if (DebugSamplingMinimizeButton?.Visibility == Visibility.Visible)
             {
@@ -2218,12 +2263,28 @@ namespace GI_Subtitles.Views
             }
         }
 
+        private bool _displayRefreshPending;
+
+        private void QueueDisplayRefresh()
+        {
+            if (_displayRefreshPending || _recognitionClosing) return;
+            _displayRefreshPending = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                _displayRefreshPending = false;
+                if (_recognitionClosing || !IsLoaded) return;
+                UpdateWindowPosition();
+                ApplyHintChrome();
+                RaiseOverlay("display-change");
+            }));
+        }
+
         private void SizeOverlayToVirtualScreen()
         {
-            Left = SystemParameters.VirtualScreenLeft;
-            Top = SystemParameters.VirtualScreenTop;
-            Width = SystemParameters.VirtualScreenWidth;
-            Height = SystemParameters.VirtualScreenHeight;
+            if (WindowState == WindowState.Minimized || _recognitionClosing) return;
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+                OverlayGeometry.FitWindow(hwnd, SystemInformation.VirtualScreen);
         }
 
         private void ApplyOverlayClickThrough()
@@ -2337,6 +2398,7 @@ namespace GI_Subtitles.Views
                 {
                     _overlaySession.Tick();
                     ApplyPairOverlay();
+                    RaiseOverlay("tick");
                 }
                 catch (Exception ex)
                 {
@@ -2348,12 +2410,12 @@ namespace GI_Subtitles.Views
 
         private void ApplyPairOverlay()
         {
-            if (OverlayCanvas == null)
-            {
+            if (OverlayCanvas == null || _recognitionClosing || PresentationSource.FromVisual(OverlayCanvas) == null)
                 return;
-            }
 
             SizeOverlayToVirtualScreen();
+            if (DebugSamplingMinimizeButton.Visibility == Visibility.Visible)
+                PositionDebugSamplingControls();
             IReadOnlyList<PairSubtitleBody> bodies = _overlaySession.PairBodies;
             EnsureExtraPairBodies(bodies.Count);
 
@@ -2385,6 +2447,12 @@ namespace GI_Subtitles.Views
             ApplyDarkScreenOverlay();
             ApplyDialogueChoiceEchoOverlay();
             UpdateHeaderPosition();
+            bool visible = SubtitleText.Visibility == Visibility.Visible ||
+                DarkScreenText.Visibility == Visibility.Visible || DialogueChoiceText.Visibility == Visibility.Visible ||
+                _extraPairBodies.Any(block => block.Visibility == Visibility.Visible);
+            if (visible && !_hasVisibleSubtitle && _overlaySession.RecognitionRunning)
+                RaiseOverlay("subtitle");
+            _hasVisibleSubtitle = visible;
         }
 
         private readonly HashSet<string> _warnedSubtitleOverlaps = new HashSet<string>();
@@ -2593,14 +2661,13 @@ namespace GI_Subtitles.Views
                 return;
             }
 
-            double displayScale = GetDisplayScale(display);
-            System.Windows.Point canvasPoint = DisplayToCanvas(display, displayScale);
-            double width = display.Width / displayScale;
-            double height = display.Height / displayScale;
+            var canvasRect = OverlayGeometry.ToCanvas(OverlayCanvas, display);
+            double width = canvasRect.Width;
+            double height = canvasRect.Height;
             int fontSize = Config.Get<int>("Size");
             Visibility subtitleVisibility = body.Visible ? Visibility.Visible : Visibility.Collapsed;
-            Canvas.SetLeft(SubtitleText, canvasPoint.X);
-            Canvas.SetTop(SubtitleText, canvasPoint.Y);
+            Canvas.SetLeft(SubtitleText, canvasRect.X);
+            Canvas.SetTop(SubtitleText, canvasRect.Y);
             SubtitleText.Width = width;
             SubtitleText.Height = height;
             SubtitleText.MaxHeight = height;
@@ -2610,8 +2677,8 @@ namespace GI_Subtitles.Views
             SubtitleText.Visibility = subtitleVisibility;
             System.Windows.Controls.Panel.SetZIndex(SubtitleText, body.RecognitionOrder);
 
-            Canvas.SetLeft(HeaderPanel, canvasPoint.X);
-            Canvas.SetTop(HeaderPanel, canvasPoint.Y);
+            Canvas.SetLeft(HeaderPanel, canvasRect.X);
+            Canvas.SetTop(HeaderPanel, canvasRect.Y);
             HeaderPanel.Width = width;
             System.Windows.Controls.Panel.SetZIndex(HeaderPanel, body.RecognitionOrder);
 
@@ -2695,13 +2762,12 @@ namespace GI_Subtitles.Views
                 return;
             }
 
-            double displayScale = GetDisplayScale(body.Display);
-            System.Windows.Point canvasPoint = DisplayToCanvas(body.Display, displayScale);
-            Canvas.SetLeft(DarkScreenText, canvasPoint.X);
-            Canvas.SetTop(DarkScreenText, canvasPoint.Y);
-            DarkScreenText.Width = body.Display.Width / displayScale;
-            DarkScreenText.Height = body.Display.Height / displayScale;
-            DarkScreenText.MaxHeight = body.Display.Height / displayScale;
+            var canvasRect = OverlayGeometry.ToCanvas(OverlayCanvas, body.Display);
+            Canvas.SetLeft(DarkScreenText, canvasRect.X);
+            Canvas.SetTop(DarkScreenText, canvasRect.Y);
+            DarkScreenText.Width = canvasRect.Width;
+            DarkScreenText.Height = canvasRect.Height;
+            DarkScreenText.MaxHeight = canvasRect.Height;
             DarkScreenText.FontSize = Config.Get<int>("Size");
             DarkScreenText.Text = string.IsNullOrEmpty(body.Header)
                 ? body.Content
@@ -2720,11 +2786,10 @@ namespace GI_Subtitles.Views
                 return;
             }
 
-            double displayScale = GetDisplayScale(echo.Display);
-            System.Windows.Point canvasPoint = DisplayToCanvas(echo.Display, displayScale);
-            Canvas.SetLeft(DialogueChoiceText, canvasPoint.X);
-            Canvas.SetTop(DialogueChoiceText, canvasPoint.Y);
-            DialogueChoiceText.Width = echo.Display.Width / displayScale;
+            var canvasRect = OverlayGeometry.ToCanvas(OverlayCanvas, echo.Display);
+            Canvas.SetLeft(DialogueChoiceText, canvasRect.X);
+            Canvas.SetTop(DialogueChoiceText, canvasRect.Y);
+            DialogueChoiceText.Width = canvasRect.Width;
             DialogueChoiceText.Text = echo.Content;
             DialogueChoiceText.Visibility = Visibility.Visible;
             System.Windows.Controls.Panel.SetZIndex(DialogueChoiceText, echo.RecognitionOrder);
@@ -2733,8 +2798,8 @@ namespace GI_Subtitles.Views
             if (!echo.FollowsVoicePrimary)
             {
                 transform.Y = 0;
-                DialogueChoiceText.Height = echo.Display.Height / displayScale;
-                DialogueChoiceText.MaxHeight = echo.Display.Height / displayScale;
+                DialogueChoiceText.Height = canvasRect.Height;
+                DialogueChoiceText.MaxHeight = canvasRect.Height;
                 DialogueChoiceText.FontSize = Config.Get<int>("Size");
                 FitLiveSubtitle(DialogueChoiceText, "choice", true);
                 return;
@@ -2787,54 +2852,20 @@ namespace GI_Subtitles.Views
                 return;
             }
 
-            double displayScale = GetDisplayScale(body.Display);
-            System.Windows.Point canvasPoint = DisplayToCanvas(body.Display, displayScale);
+            var canvasRect = OverlayGeometry.ToCanvas(OverlayCanvas, body.Display);
             int fontSize = Config.Get<int>("Size");
             string text = string.IsNullOrEmpty(body.Header)
                 ? body.Content
                 : body.Header + Environment.NewLine + body.Content;
-            Canvas.SetLeft(block, canvasPoint.X);
-            Canvas.SetTop(block, canvasPoint.Y);
-            block.Width = body.Display.Width / displayScale;
-            block.Height = body.Display.Height / displayScale;
+            Canvas.SetLeft(block, canvasRect.X);
+            Canvas.SetTop(block, canvasRect.Y);
+            block.Width = canvasRect.Width;
+            block.Height = canvasRect.Height;
             block.FontSize = fontSize;
             block.Text = text;
             FitLiveSubtitle(block, "pair-" + pairIndex, true, pairIndex + 1);
             block.Visibility = Visibility.Visible;
             System.Windows.Controls.Panel.SetZIndex(block, body.RecognitionOrder);
-        }
-
-        private System.Windows.Point DisplayToCanvas(OverlayRect display)
-        {
-            return DisplayToCanvas(display, GetDisplayScale(display));
-        }
-
-        private System.Windows.Point DisplayToCanvas(OverlayRect display, double displayScale)
-        {
-            return new System.Windows.Point(
-                display.X / displayScale - SystemParameters.VirtualScreenLeft,
-                display.Y / displayScale - SystemParameters.VirtualScreenTop);
-        }
-
-        private double GetDisplayScale(OverlayRect display)
-        {
-            if (display == null || !display.IsValid)
-            {
-                return Scale;
-            }
-
-            var anchor = new System.Drawing.Point(
-                display.X + display.Width / 2,
-                display.Y + display.Height / 2);
-            foreach (Screen screen in Screen.AllScreens)
-            {
-                if (screen.Bounds.Contains(anchor))
-                {
-                    return GetScaleForScreen(screen);
-                }
-            }
-
-            return Scale;
         }
 
         private void EnsurePairBuffers(int count)
@@ -3227,7 +3258,6 @@ namespace GI_Subtitles.Views
             Bitmap bitmap = _pairCapturedBitmaps[idx];
             _pairCapturedMats[idx] = null;
             _pairCapturedBitmaps[idx] = null;
-            SetWindowPos(new WindowInteropHelper(this).Handle, -1, 0, 0, 0, 0, 1 | 2);
             _ = TriggerOcrAsync(
                 frame,
                 bitmap,
@@ -4083,13 +4113,12 @@ namespace GI_Subtitles.Views
             _darkScreenBitmap = null;
             _darkScreenPendingHash = null;
             _lastDarkScreenOcrHash = hash;
-            SetWindowPos(new WindowInteropHelper(this).Handle, -1, 0, 0, 0, 0, 1 | 2);
             _ = TriggerOcrAsync(frame, bitmap, darkScreenHash: hash, sourceSampleId: _darkScreenSampleId);
         }
 
         private void TryStartDialogueOptionsOcr()
         {
-            if (_dialogueOptionMat == null || _dialogueOptionBitmap == null)
+            if (_dialogueOptionMat == null || _dialogueOptionSnapshot == null)
             {
                 _overlaySession.CompleteOcr(miss: true);
                 TryStartBusyOcr();
@@ -4097,14 +4126,12 @@ namespace GI_Subtitles.Views
             }
 
             Mat frame = _dialogueOptionMat;
-            Bitmap bitmap = _dialogueOptionBitmap;
             System.Drawing.Point origin = _dialogueOptionOrigin;
             double confidence = _dialogueOptionConfidence;
             double scaleX = _dialogueOptionScaleX;
             double scaleY = _dialogueOptionScaleY;
             _dialogueOptionMat = null;
-            _dialogueOptionBitmap = null;
-            _ = RecognizeDialogueOptionsAsync(frame, bitmap, origin, scaleX, scaleY, confidence);
+            _ = RecognizeDialogueOptionsAsync(frame, _dialogueOptionSnapshot, origin, scaleX, scaleY, confidence);
         }
 
         /// <summary>
@@ -5156,7 +5183,7 @@ namespace GI_Subtitles.Views
                 !TryGetFirstValidCaptureScreen(out System.Drawing.Rectangle screen))
             {
                 DisposeDarkScreenHold();
-                DisposeDialogueOptionHold();
+                ResetDialogueOptions();
                 timing.DarkScreenScanState = "no-valid-capture";
                 timing.DialogueScanState = "no-valid-capture";
                 timing.ExtraPathState = "dark=no-valid-capture,dialogue=no-valid-capture";
@@ -5434,14 +5461,23 @@ namespace GI_Subtitles.Views
             lock (_extraPathSync)
             {
                 DisposeDarkScreenHold();
-                DisposeDialogueOptionHold();
+                ResetDialogueOptions();
                 ResetDarkScreenCandidate();
                 _lastDarkScreenScanTime = DateTime.MinValue;
+                _darkScreenSampleId = 0;
+            }
+        }
+
+        internal void ResetDialogueOptions()
+        {
+            lock (_extraPathSync)
+            {
+                DisposeDialogueOptionHold();
                 _lastDialogueOptionScanTime = DateTime.MinValue;
-                _lastDialogueOptionHash = null;
+                _dialogueOptionSnapshot = null;
                 _lastDialogueOptions.Clear();
                 _dialogueOptionMissCount = 0;
-                _darkScreenSampleId = _dialogueOptionSampleId = 0;
+                _dialogueOptionSampleId = 0;
             }
         }
 
@@ -5520,6 +5556,7 @@ namespace GI_Subtitles.Views
                         screenMat,
                         out OpenCvSharp.Rect relativeTextRegion,
                         out double confidence,
+                        out List<int> markerRows,
                         threshold))
                 {
                     stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
@@ -5558,58 +5595,47 @@ namespace GI_Subtitles.Views
                 timing.DialogueDetectionMs += stageMs;
                 timing.DialogueConfidence = confidence;
 
+                stageStopwatch = Stopwatch.StartNew();
+                using var optionFrame = new Mat(screenMat, relativeTextRegion);
+                string changeReason;
                 lock (_extraPathSync)
                 {
-                    _dialogueOptionMissCount = 0;
-                }
-                var bitmapRegion = new OpenCvSharp.Rect(
-                    relativeTextRegion.X,
-                    relativeTextRegion.Y,
-                    relativeTextRegion.Width,
-                    relativeTextRegion.Height);
-                stageStopwatch = Stopwatch.StartNew();
-                Mat optionFrame = new Mat(screenMat, bitmapRegion).Clone();
-                stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
-                timing.ExtraPreprocessMs += stageMs;
-                timing.DialoguePreprocessMs += stageMs;
-                stageStopwatch = Stopwatch.StartNew();
-                Bitmap optionBitmap = optionFrame.ToBitmap();
-                stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
-                timing.ExtraMatToBitmapMs += stageMs;
-                stageStopwatch = Stopwatch.StartNew();
-                string optionHash = ImageProcessor.ComputeRobustHash(optionFrame);
-                stageMs = stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
-                timing.ExtraDetectionMs += stageMs;
-                timing.DialogueDetectionMs += stageMs;
-                bool duplicate;
-                lock (_extraPathSync)
-                {
-                    duplicate = string.Equals(optionHash, _lastDialogueOptionHash, StringComparison.Ordinal);
-                    if (!duplicate)
+                    if (!_overlaySession.AllowsDialogueOptionScan)
                     {
-                        _lastDialogueOptionHash = optionHash;
-                        _dialogueOptionSampleId = timing.SampleId;
+                        timing.DialogueScanState = "not-armed";
+                        return extra;
+                    }
+                    _dialogueOptionMissCount = 0;
+                    changeReason = _dialogueOptionSnapshot == null ? "first-or-retry" :
+                        _dialogueOptionSnapshot.ChangeReason(optionFrame, screen, relativeTextRegion, markerRows);
+                    if (changeReason != null)
+                    {
+                        double scale = Math.Min(screenMat.Width / 1920.0, screenMat.Height / 1080.0);
+                        var snapshot = new DialogueOptionSnapshot(optionFrame, screen, relativeTextRegion, markerRows, scale);
                         HoldDialogueOptionFrames(
-                            optionBitmap,
-                            optionFrame,
+                            optionFrame.Clone(),
                             new System.Drawing.Point(
                                 screen.Left + (int)Math.Round(relativeTextRegion.X * coordinateScaleX),
                                 screen.Top + (int)Math.Round(relativeTextRegion.Y * coordinateScaleY)),
                             confidence,
                             coordinateScaleX,
                             coordinateScaleY);
+                        _dialogueOptionSnapshot = snapshot;
+                        _dialogueOptionSampleId = timing.SampleId;
                     }
                 }
-
-                if (duplicate)
+                stageMs = stageStopwatch.Elapsed.TotalMilliseconds;
+                timing.ExtraDetectionMs += stageMs;
+                timing.DialogueDetectionMs += stageMs;
+                if (changeReason == null)
                 {
                     timing.DialogueScanState = "duplicate-candidate";
-                    optionFrame.Dispose();
-                    optionBitmap.Dispose();
                     return extra;
                 }
 
                 timing.DialogueScanState = "new-candidate-queued-for-ocr";
+                Logger.Log.Debug($"[DialogueOptions] sample={timing.SampleId} reason={changeReason} " +
+                    $"markers={markerRows.Count} crop={relativeTextRegion}");
 
                 return extra == ExtraPathSample.None
                     ? ExtraPathSample.DialogueOptionsReady()
@@ -5630,7 +5656,7 @@ namespace GI_Subtitles.Views
 
         private async Task RecognizeDialogueOptionsAsync(
             Mat frame,
-            Bitmap bitmap,
+            DialogueOptionSnapshot snapshot,
             System.Drawing.Point absoluteOrigin,
             double coordinateScaleX,
             double coordinateScaleY,
@@ -5674,6 +5700,7 @@ namespace GI_Subtitles.Views
                     bounds.Inflate(
                         (int)Math.Round(24 * coordinateScaleX),
                         (int)Math.Round(14 * coordinateScaleY));
+                    snapshot.AddTextLine(frame, (int)Math.Floor(minY), (int)Math.Ceiling(maxY));
                     candidates.Add(new DialogueOptionCandidate(block.Text.Trim(), bounds, block.Score));
                 }
 
@@ -5682,11 +5709,6 @@ namespace GI_Subtitles.Views
                     .ThenBy(candidate => candidate.Bounds.Left)
                     .ToList();
                 miss = candidates.Count == 0;
-                if (miss)
-                {
-                    // Retry unchanged frames when OCR temporarily returns no usable text.
-                    _lastDialogueOptionHash = null;
-                }
                 Logger.Log.Debug(
                     $"Dialogue options detected: count={candidates.Count}, templateConfidence={templateConfidence:F3}");
                 ocrText = string.Join(" / ", candidates.Select(candidate => candidate.Text));
@@ -5705,8 +5727,10 @@ namespace GI_Subtitles.Views
                     Outcome = staleWork || recognitionEpoch != _recognitionEpoch || ocrGame != _overlaySession.AppliedGame ? "stale-discarded" : !completed ? "ocr-failed" : miss ? "no-options" : "options-recognized"
                 });
                 frame?.Dispose();
-                bitmap?.Dispose();
                 _isOcrRunning = false;
+                // Never suppress the retry of an empty, failed or invalidated OCR.
+                if ((miss || staleWork) && ReferenceEquals(_dialogueOptionSnapshot, snapshot))
+                    _dialogueOptionSnapshot = null;
                 if (recognitionEpoch == _recognitionEpoch && string.Equals(ocrGame, _overlaySession.AppliedGame, StringComparison.Ordinal))
                 {
                     _overlaySession.CompleteOcr(miss, ocrText: miss ? null : ocrText);
@@ -5714,7 +5738,7 @@ namespace GI_Subtitles.Views
                 else
                 {
                     _overlaySession.CompleteOcr(miss: true);
-                    _lastDialogueOptionHash = null;
+                    _dialogueOptionSnapshot = null;
                     _lastDialogueOptions = new List<DialogueOptionCandidate>();
                 }
 
@@ -5723,7 +5747,6 @@ namespace GI_Subtitles.Views
         }
 
         private void HoldDialogueOptionFrames(
-            Bitmap bitmap,
             Mat mat,
             System.Drawing.Point origin,
             double confidence,
@@ -5733,7 +5756,6 @@ namespace GI_Subtitles.Views
             lock (_extraPathSync)
             {
                 DisposeDialogueOptionHold();
-                _dialogueOptionBitmap = bitmap;
                 _dialogueOptionMat = mat;
                 _dialogueOptionOrigin = origin;
                 _dialogueOptionConfidence = confidence;
@@ -5746,9 +5768,7 @@ namespace GI_Subtitles.Views
         {
             lock (_extraPathSync)
             {
-                _dialogueOptionBitmap?.Dispose();
                 _dialogueOptionMat?.Dispose();
-                _dialogueOptionBitmap = null;
                 _dialogueOptionMat = null;
                 _dialogueOptionScaleX = 1.0;
                 _dialogueOptionScaleY = 1.0;
@@ -5759,7 +5779,7 @@ namespace GI_Subtitles.Views
         {
             if (_lastDialogueOptions.Count == 0)
             {
-                _lastDialogueOptionHash = null;
+                _dialogueOptionSnapshot = null;
                 _dialogueOptionMissCount = 0;
                 DisposeDialogueOptionHold();
                 return null;
@@ -5779,7 +5799,7 @@ namespace GI_Subtitles.Views
                 .FirstOrDefault();
 
             _lastDialogueOptions = new List<DialogueOptionCandidate>();
-            _lastDialogueOptionHash = null;
+            _dialogueOptionSnapshot = null;
             _dialogueOptionMissCount = 0;
             DisposeDialogueOptionHold();
 
@@ -6422,11 +6442,7 @@ namespace GI_Subtitles.Views
             Interlocked.Exchange(ref _autoRegionCcMissesSinceBroadScan, 0);
             CancelRegionDrag();
             DisposePairBuffers();
-            DisposeDarkScreenHold();
-            DisposeDialogueOptionHold();
-            ResetDarkScreenCandidate();
-            _lastDialogueOptionHash = null;
-            _lastDialogueOptions = new List<DialogueOptionCandidate>();
+            ResetExtraPathSamplingState();
         }
 
         private void CancelRegionDrag()
@@ -6504,6 +6520,7 @@ namespace GI_Subtitles.Views
         {
             EnsureChromeTimer();
             ApplyOutlines();
+            if (_overlaySession.PreviewOutlines.Count > 0) RaiseOverlay("preview");
         }
 
         private void OnAdjustChanged()
@@ -6515,6 +6532,7 @@ namespace GI_Subtitles.Views
 
             ApplyOverlayHitMode();
             UpdateAdjustEscHotkey();
+            if (!_overlaySession.IsClickThrough) RaiseOverlay("adjust");
             if (!_regionDragging)
             {
                 ApplyOutlines();
@@ -6645,11 +6663,10 @@ namespace GI_Subtitles.Views
 
             _dragHandleRenderTransform.X = 0;
             _dragHandleRenderTransform.Y = 0;
-            double displayScale = GetDisplayScale(display);
-            System.Windows.Point canvasPoint = DisplayToCanvas(display, displayScale);
-            double displayWidth = display.Width / displayScale;
-            Canvas.SetLeft(DragButton, canvasPoint.X + Math.Max(0, displayWidth - DragButton.Width) / 2.0);
-            Canvas.SetTop(DragButton, canvasPoint.Y + 2);
+            var canvasRect = OverlayGeometry.ToCanvas(OverlayCanvas, display);
+            double displayWidth = canvasRect.Width;
+            Canvas.SetLeft(DragButton, canvasRect.X + Math.Max(0, displayWidth - DragButton.Width) / 2.0);
+            Canvas.SetTop(DragButton, canvasRect.Y + 2);
         }
 
         private void DragHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -6923,11 +6940,10 @@ namespace GI_Subtitles.Views
 
         private void ApplyOutlines()
         {
-            if (OverlayCanvas == null)
-            {
+            if (OverlayCanvas == null || _recognitionClosing || PresentationSource.FromVisual(OverlayCanvas) == null)
                 return;
-            }
 
+            SizeOverlayToVirtualScreen();
             ClearOutlineElements();
             foreach (RegionOutline outline in _overlaySession.PreviewOutlines)
             {
@@ -6972,10 +6988,9 @@ namespace GI_Subtitles.Views
             }
 
             OverlayRect rect = outline.Rect;
-            double displayScale = GetDisplayScale(rect);
-            System.Windows.Point canvasPoint = DisplayToCanvas(rect, displayScale);
-            double width = rect.Width / displayScale;
-            double height = rect.Height / displayScale;
+            var canvasRect = OverlayGeometry.ToCanvas(OverlayCanvas, rect);
+            double width = canvasRect.Width;
+            double height = canvasRect.Height;
             SolidColorBrush stroke = BrushForOutline(outline);
 
             var box = new System.Windows.Shapes.Rectangle
@@ -6993,8 +7008,8 @@ namespace GI_Subtitles.Views
                     : null,
                 Tag = outline
             };
-            Canvas.SetLeft(box, canvasPoint.X);
-            Canvas.SetTop(box, canvasPoint.Y);
+            Canvas.SetLeft(box, canvasRect.X);
+            Canvas.SetTop(box, canvasRect.Y);
             System.Windows.Controls.Panel.SetZIndex(box, PreviewOutlineBoxZIndex);
             OverlayCanvas.Children.Add(box);
             _outlineElements.Add(box);
@@ -7014,8 +7029,8 @@ namespace GI_Subtitles.Views
                 FontSize = 14,
                 IsHitTestVisible = false
             };
-            Canvas.SetLeft(label, canvasPoint.X);
-            Canvas.SetTop(label, canvasPoint.Y - 20);
+            Canvas.SetLeft(label, canvasRect.X);
+            Canvas.SetTop(label, canvasRect.Y - 20);
             System.Windows.Controls.Panel.SetZIndex(label, PreviewOutlineLabelZIndex);
             OverlayCanvas.Children.Add(label);
             _outlineElements.Add(label);
@@ -7156,12 +7171,11 @@ namespace GI_Subtitles.Views
 
             if (box != null)
             {
-                double displayScale = GetDisplayScale(moved);
-                System.Windows.Point canvasPoint = DisplayToCanvas(moved, displayScale);
-                Canvas.SetLeft(box, canvasPoint.X);
-                Canvas.SetTop(box, canvasPoint.Y);
-                box.Width = moved.Width / displayScale;
-                box.Height = moved.Height / displayScale;
+                var canvasRect = OverlayGeometry.ToCanvas(OverlayCanvas, moved);
+                Canvas.SetLeft(box, canvasRect.X);
+                Canvas.SetTop(box, canvasRect.Y);
+                box.Width = canvasRect.Width;
+                box.Height = canvasRect.Height;
                 box.Cursor = CursorForResizeEdges(_dragResizeEdges);
             }
 
@@ -7372,14 +7386,14 @@ namespace GI_Subtitles.Views
 
             if (_overlaySession.HintVisible)
             {
-                _hintChrome.Show(ResolveHintText(), ResolveHintScreen());
+                _hintChrome.Show(ResolveHintText(), ResolveOverlayScreen());
             }
             else
             {
                 _hintChrome.Hide();
             }
         }
-        private System.Windows.Rect ResolveHintScreen()
+        private OverlayRect ResolveOverlayScreen()
         {
             System.Windows.Forms.Screen[] screens = System.Windows.Forms.Screen.AllScreens;
             var screenRects = new List<OverlayRect>(screens.Length);
@@ -7394,22 +7408,7 @@ namespace GI_Subtitles.Views
                 }
             }
 
-            OverlayRect target = HintScreenSelection.Select(
-                screenRects,
-                primaryIndex,
-                _overlaySession.HintDisplayCandidates);
-            if (!target.IsValid)
-            {
-                return System.Windows.Rect.Empty;
-            }
-
-            // Same mixed-DPI treatment as subtitle placement: physical px over system scale.
-            double targetScale = GetDisplayScale(target);
-            return new System.Windows.Rect(
-                target.X / targetScale,
-                target.Y / targetScale,
-                target.Width / targetScale,
-                target.Height / targetScale);
+            return HintScreenSelection.Select(screenRects, primaryIndex, _overlaySession.HintDisplayCandidates);
         }
 
         private string ResolveHintText()
@@ -7456,6 +7455,8 @@ namespace GI_Subtitles.Views
         // Handle window messages
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            const int WM_DISPLAYCHANGE = 0x007E;
+            if (msg == WM_DISPLAYCHANGE) QueueDisplayRefresh();
             const int WM_HOTKEY = 0x0312;
             const int WM_ENABLE = 0x000A;
             // A modal dialog opened while armed re-disables every window on

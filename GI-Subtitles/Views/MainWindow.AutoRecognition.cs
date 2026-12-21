@@ -154,6 +154,7 @@ namespace GI_Subtitles.Views
             }
             UpdateDebugSamplingOverlayVisibility();
             ApplyPairOverlay();
+            if (running) RaiseOverlay("start");
             UpdateDragHandle();
         }
 

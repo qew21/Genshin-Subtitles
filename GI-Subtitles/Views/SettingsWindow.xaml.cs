@@ -3279,6 +3279,7 @@ namespace GI_Subtitles.Views
             }
 
             _overlaySession.SetDialogueOptionScan(RecognizeDialogueOptionsCheckBox.IsChecked == true);
+            if (RecognizeDialogueOptionsCheckBox.IsChecked != true) _mainWindow?.ResetDialogueOptions();
             RefreshExtraPathDisplayRows();
         }
 

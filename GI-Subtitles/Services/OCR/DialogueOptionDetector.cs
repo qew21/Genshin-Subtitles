@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using OpenCvSharp;
 
 namespace GI_Subtitles.Services.OCR
@@ -17,7 +18,12 @@ namespace GI_Subtitles.Services.OCR
             out Rect textRegion,
             out double confidence,
             double threshold = 0.74)
+            => TryFindTextRegion(screen, out textRegion, out confidence, out _, threshold);
+
+        internal static bool TryFindTextRegion(
+            Mat screen, out Rect textRegion, out double confidence, out List<int> markerRows, double threshold)
         {
+            markerRows = new List<int>();
             textRegion = default;
             confidence = 0;
             if (screen == null || screen.Empty() || screen.Width < 640 || screen.Height < 360)
@@ -96,6 +102,7 @@ namespace GI_Subtitles.Services.OCR
                     break;
                 }
 
+                markerRows.Add((int)Math.Round((searchRegion.Y + maxLocation.Y + template.Height / 2.0) / analysisScale));
                 if (!found || maxLocation.Y > lowestMatch.Y)
                 {
                     lowestMatch = maxLocation;
@@ -132,6 +139,7 @@ namespace GI_Subtitles.Services.OCR
 
             Rect analysisRegion = Rect.FromLTRB(textLeft, textTop, textRight, textBottom);
             textRegion = ScaleWithin(analysisRegion, 1.0 / analysisScale, screen.Size());
+            markerRows.Sort();
             return true;
         }
 
