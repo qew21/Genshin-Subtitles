@@ -20,6 +20,10 @@
     <sys:String x:Key="Local_File_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">ローカルファイル情報</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">リポジトリ情報</sys:String>
     <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">最終更新：</sys:String>
+    <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">ダウンロードが遅い場合は、</sys:String>
+    <sys:String x:Key="Download_Quark" xmlns:sys="clr-namespace:System;assembly=mscorlib">Quark ドライブ</sys:String>
+    <sys:String x:Key="Download_Install" xmlns:sys="clr-namespace:System;assembly=mscorlib">から対象ゲームの言語パックをダウンロードし、中のファイルを以下のフォルダーに保存してください。</sys:String>
+    <sys:String x:Key="Link_OpenFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} を開けませんでした</sys:String>
     <sys:String x:Key="Download_Input_Lang" xmlns:sys="clr-namespace:System;assembly=mscorlib">入力言語をダウンロード：</sys:String>
     <sys:String x:Key="Download_Output_Lang" xmlns:sys="clr-namespace:System;assembly=mscorlib">出力言語をダウンロード：</sys:String>
     <sys:String x:Key="Download_AutoResolved" xmlns:sys="clr-namespace:System;assembly=mscorlib">リポジトリから自動検出（{0}）</sys:String>

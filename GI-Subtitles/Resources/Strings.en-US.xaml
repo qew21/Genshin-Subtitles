@@ -20,6 +20,10 @@
     <sys:String x:Key="Local_File_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">Local Files</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">Repository</sys:String>
     <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">Last Modified:</sys:String>
+    <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">Slow download? Get the language pack for your game from</sys:String>
+    <sys:String x:Key="Download_Quark" xmlns:sys="clr-namespace:System;assembly=mscorlib">Quark Drive</sys:String>
+    <sys:String x:Key="Download_Install" xmlns:sys="clr-namespace:System;assembly=mscorlib">and place its files in the folder below.</sys:String>
+    <sys:String x:Key="Link_OpenFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">Could not open {0}</sys:String>
     <sys:String x:Key="Download_Input_Lang" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Input Language:</sys:String>
     <sys:String x:Key="Download_Output_Lang" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Output Language:</sys:String>
     <sys:String x:Key="Download_AutoResolved" xmlns:sys="clr-namespace:System;assembly=mscorlib">Auto-discovered from catalog ({0})</sys:String>

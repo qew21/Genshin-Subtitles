@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using GI_Subtitles.Views;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -23,7 +25,8 @@ namespace GI_Test
             ResourceDictionary dictionary = UiLanguageResources.Load(culture);
             Assert.IsFalse(string.IsNullOrWhiteSpace(dictionary["SubtitleLayout_Missing"] as string));
             Assert.IsFalse(string.IsNullOrWhiteSpace(dictionary["SubtitleLayout_Status"] as string));
-            foreach (string key in new[] { "Config_CaptureBackend", "Config_CaptureDwm", "Config_CaptureLegacy", "Config_CaptureHelp" })
+            foreach (string key in new[] { "Config_CaptureBackend", "Config_CaptureDwm", "Config_CaptureLegacy", "Config_CaptureHelp",
+                "Download_Slow", "Download_Quark", "Download_Install", "Link_OpenFailed" })
                 Assert.IsFalse(string.IsNullOrWhiteSpace(dictionary[key] as string), culture + ": " + key);
         });
 
@@ -64,6 +67,29 @@ namespace GI_Test
             Assert.IsTrue(callbacks.Count >= 4);
             Assert.IsTrue(callbacks.All(message => !string.IsNullOrEmpty(message)));
         });
+
+        [TestMethod]
+        public void LanguagePackFolder_UsesSelectedGameAndRecreatesMissingDirectory()
+        {
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            try
+            {
+                foreach (string game in new[] { "Genshin", "StarRail", "Genshin" })
+                {
+                    string expected = Path.Combine(root, game);
+                    Assert.AreEqual(expected, SettingsWindow.EnsureLanguagePackFolder(root, game));
+                    Assert.IsTrue(Directory.Exists(expected));
+                    Assert.AreEqual(expected, SettingsWindow.EnsureLanguagePackFolder(root, game));
+                    Directory.Delete(expected);
+                }
+                foreach (string invalid in new[] { "", ".", "..", @"..\other", @"C:\other" })
+                    Assert.ThrowsExactly<ArgumentException>(() => SettingsWindow.EnsureLanguagePackFolder(root, invalid));
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root);
+            }
+        }
 
         private static void Sta(Action action)
         {

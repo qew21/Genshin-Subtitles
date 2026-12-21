@@ -556,6 +556,19 @@
                                                  IsReadOnly="True"
                                                  ToolTip="Click to copy URL"/>
                                     </DockPanel>
+                                    <TextBlock Style="{StaticResource SecondaryText}" Margin="0,8,0,0">
+                                        <Run Text="{DynamicResource Download_Slow}"/>
+                                        <Hyperlink NavigateUri="https://pan.quark.cn/s/46979de9d089?pwd=uJqw"
+                                                   RequestNavigate="Hyperlink_RequestNavigate" Foreground="{StaticResource AccentBrush}">
+                                            <Run Text="{DynamicResource Download_Quark}"/>
+                                        </Hyperlink>
+                                        <Run Text="{DynamicResource Download_Install}"/>
+                                    </TextBlock>
+                                    <TextBlock TextWrapping="Wrap" Margin="0,3,0,0">
+                                        <Hyperlink Click="LanguagePackFolder_Click" Foreground="{StaticResource AccentBrush}">
+                                            <Run x:Name="LanguagePackFolderPath"/>
+                                        </Hyperlink>
+                                    </TextBlock>
                                 </StackPanel>
                             </GroupBox>
                         </StackPanel>

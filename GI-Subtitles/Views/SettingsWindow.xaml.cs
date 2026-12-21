@@ -303,10 +303,7 @@ namespace GI_Subtitles.Views
             {
                 Status.Content = $"Loaded {contentDict.Count} key-values";
             }
-            if (!Directory.Exists(Path.Combine(dataDir, Game)))
-            {
-                Directory.CreateDirectory(Path.Combine(dataDir, Game));
-            }
+            PrepareLanguagePackFolder();
             notifyIcon = notify;
             DataContext = this;
 
@@ -1363,10 +1360,7 @@ namespace GI_Subtitles.Views
                         ShowUnavailableLanguage(Game);
                     }
 
-                    if (!Directory.Exists(Path.Combine(dataDir, Game)))
-                    {
-                        Directory.CreateDirectory(Path.Combine(dataDir, Game));
-                    }
+                    PrepareLanguagePackFolder();
 
                     if (_currentGameConfig != null && !string.IsNullOrEmpty(_currentGameConfig.Warning))
                     {
@@ -1847,8 +1841,11 @@ namespace GI_Subtitles.Views
 
         private async void DownloadButton_Click(object sender, RoutedEventArgs e)
         {
-            string inputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}.json";
-            string outputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage}.json";
+            string folder = PrepareLanguagePackFolder();
+            if (folder == null) return;
+
+            string inputFilePath = Path.Combine(folder, $"TextMap{InputLanguage}.json");
+            string outputFilePath = Path.Combine(folder, $"TextMap{OutputLanguage}.json");
 
             var silverSource = new SilverPalaceTextMapSource();
             bool downloaded = false;
@@ -1866,7 +1863,7 @@ namespace GI_Subtitles.Views
 
             if (!string.IsNullOrEmpty(OutputLanguage2) && DownloadOutput2CheckBox.IsChecked == true)
             {
-                string outputFilePath2 = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage2}.json";
+                string outputFilePath2 = Path.Combine(folder, $"TextMap{OutputLanguage2}.json");
                 allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl2.Text, outputFilePath2, Game, OutputLanguage2, silverSource);
                 downloaded = true;
             }
@@ -3449,21 +3446,62 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void Hyperlink_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
+        internal static string EnsureLanguagePackFolder(string root, string game)
+        {
+            if (string.IsNullOrWhiteSpace(game) || game.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                game.EndsWith(".") || game != game.Trim())
+                throw new ArgumentException(nameof(game));
+
+            return Directory.CreateDirectory(Path.Combine(root, game)).FullName;
+        }
+
+        private string PrepareLanguagePackFolder()
         {
             try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = e.Uri.AbsoluteUri,
-                    UseShellExecute = true // Must be true to open in the default browser
-                });
+                string folder = EnsureLanguagePackFolder(dataDir, Game);
+                LanguagePackFolderPath.Text = folder;
+                return folder;
             }
             catch (Exception ex)
             {
-                Logger.Log.Error(ex);
+                LanguagePackFolderPath.Text = string.Format((string)FindResource("Link_OpenFailed"), Game);
+                ShowLinkError(Game, ex);
+                return null;
             }
+        }
+
+        private void LanguagePackFolder_Click(object sender, RoutedEventArgs e)
+        {
             e.Handled = true;
+            string folder = PrepareLanguagePackFolder();
+            if (folder != null) OpenLink(folder);
+        }
+
+        private void Hyperlink_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
+        {
+            e.Handled = true;
+            OpenLink(e.Uri.AbsoluteUri);
+        }
+
+        private void OpenLink(string target)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                ShowLinkError(target, ex);
+            }
+        }
+
+        private void ShowLinkError(string target, Exception ex)
+        {
+            Logger.Log.Error(ex);
+            string message = string.Format((string)FindResource("Link_OpenFailed"), target);
+            System.Windows.MessageBox.Show(this, message + Environment.NewLine + ex.Message, Title,
+                MessageBoxButton.OK, MessageBoxImage.Error);
         }
 
         private void SubtitleColor_Click(object sender, RoutedEventArgs e)
