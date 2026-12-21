@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using GI_Subtitles.Models;
+using GI_Subtitles.Core.Overlay;
+using GI_Subtitles.Services.Translation;
 using GI_Subtitles.Services.Video;
 using GI_Subtitles.Views;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -104,12 +106,95 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void TypewriterPrefixWaitsThenSettledFrameIsRecognized()
+        {
+            using (var last = new Mat(100, 100, MatType.CV_8UC1, Scalar.Black))
+            using (var previous = last.Clone())
+            using (var current = last.Clone())
+            {
+                Cv2.Rectangle(previous, new Rect(0, 0, 8, 10), Scalar.White, -1);
+                Cv2.Rectangle(current, new Rect(0, 0, 14, 10), Scalar.White, -1);
+                var pending = MainWindow.DecidePairFrame(current, false, previous, last, 0.01, 0, 1,
+                    out _, out _, out string decision, out _, out _);
+                Assert.AreEqual("wait-stable", decision);
+                Assert.IsFalse(pending.Changed || pending.Stable);
+                var confirmed = MainWindow.DecidePairFrame(current, false, current, last, 0.01, 0, 2,
+                    out _, out _, out decision, out _, out _);
+                Assert.AreEqual("queue-ocr", decision);
+                Assert.IsTrue(confirmed.Changed && confirmed.Stable);
+            }
+        }
+
+        [TestMethod]
+        public void ProvisionalLineMustMatchBodyWithoutCountingSpeaker()
+        {
+            const string body = "The last train leaves the station at midnight, so get ready for the journey.";
+            Assert.IsFalse(MainWindow.IsReliableProvisionalSubtitleMatch(
+                "Transport Bureau Conductor\nThe last", body));
+            Assert.IsFalse(MainWindow.IsReliableProvisionalSubtitleMatch("Yeah, yeah", "Yeah, yeah, let's go."));
+            Assert.IsTrue(MainWindow.IsReliableProvisionalSubtitleMatch(
+                "Conductor\nThe last train leaves the station at midnight", body));
+            Assert.IsFalse(MainWindow.IsReliableProvisionalSubtitleMatch(
+                "Conductor\nThe last train leaves another station at midnight", body));
+        }
+
+        private sealed class IntervalStore : IOcrIntervalStore
+        {
+            public int Read(int defaultValue) => defaultValue;
+            public void Write(int milliseconds) => throw new InvalidOperationException();
+        }
+
+        [TestMethod]
+        public void LiveReplayOnlyUpdatesVisibleTranslationAfterConfirmation()
+        {
+            DateTime clock = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var session = new LiveOverlaySession(new IntervalStore(), () => clock);
+            session.SetCapture(0, new OverlayRect(0, 0, 100, 100));
+            session.SetDisplay(0, new OverlayRect(0, 120, 100, 100));
+            session.StartRecognition();
+            var matcher = new OptimizedMatcher(new Dictionary<string, string>
+            {
+                { "Yeah, yeah", "好吧。" },
+                { "Yeah, yeah, of course!", "是啊，当然！" }
+            }, "EN");
+            using (var last = new Mat(100, 100, MatType.CV_8UC1, Scalar.Black))
+            using (var previous = last.Clone())
+            using (var current = last.Clone())
+            {
+                Cv2.Rectangle(previous, new Rect(0, 0, 11, 10), Scalar.White, -1);
+                Cv2.Rectangle(current, new Rect(0, 0, 14, 10), Scalar.White, -1);
+                foreach (string ocr in new[] { "Yeah, yeah", "Yeah, yeah, of course!" })
+                {
+                    var sample = MainWindow.DecidePairFrame(current, false, previous, last, 0.01, 0, 1,
+                        out _, out _, out _, out _, out _);
+                    session.Beat(sample);
+                    Assert.AreEqual(0, session.BusyOcrSlot);
+                    Assert.IsTrue(MainWindow.TryMatchOcrText(session, matcher, false, ocr,
+                        out string header, out string body, out string key, out string original, 0));
+                    bool accepted = sample.Stable || MainWindow.IsReliableProvisionalSubtitleMatch(ocr, key);
+                    session.CompleteOcr(false, body, header, ocr, original, !accepted);
+                    if (ocr == "Yeah, yeah")
+                        Assert.IsFalse(session.PairBodies[0].Visible);
+                    current.CopyTo(previous);
+                    clock = clock.AddMilliseconds(400);
+                }
+                Assert.IsTrue(session.PairBodies[0].Visible);
+                Assert.AreEqual("是啊，当然！", session.PairBodies[0].Content);
+                Assert.AreEqual(1, session.PairBodies[0].RecognitionOrder);
+            }
+        }
+
+        [TestMethod]
         public void LiveSamplingTriggersOnAccumulatedChanges()
         {
             using (var last = new Mat(100, 100, MatType.CV_8UC1, Scalar.Black))
             using (var previous = last.Clone())
             using (var current = last.Clone())
             {
+                // Existing glyphs form most of the line, but the cumulative delta crosses 1%.
+                Cv2.Rectangle(last, new Rect(0, 20, 50, 20), Scalar.White, -1);
+                last.CopyTo(previous);
+                last.CopyTo(current);
                 Cv2.Rectangle(previous, new Rect(0, 0, 8, 10), Scalar.White, -1);
                 Cv2.Rectangle(current, new Rect(0, 0, 14, 10), Scalar.White, -1);
                 var sample = MainWindow.DecidePairFrame(current, false, previous, last, 0.01, 0, 1,

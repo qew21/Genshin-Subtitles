@@ -1880,6 +1880,12 @@ namespace GI_Subtitles.Views
                     }
 
                     samples[pairIndex] = pair.Sample;
+                    if (pair.Sample.Empty && pair.Sample.Stable)
+                    {
+                        // A repeated line after a blank must be eligible for recognition again.
+                        _pairLastOcrBinary[pairIndex]?.Dispose();
+                        _pairLastOcrBinary[pairIndex] = null;
+                    }
                     UpdatePairOcrDiagnosticContext(
                         pairIndex,
                         pair,
@@ -3031,6 +3037,24 @@ namespace GI_Subtitles.Views
                 binary,
                 lastOcr,
                 threshold, out changeRatioFromLastOcr);
+
+            // A few new characters may be below the whole-region threshold while
+            // accounting for most of the glyphs so far. Keep this result provisional.
+            if (stable && changed && !empty && changeRatioFromPrevious > 0)
+            {
+                int ink = Cv2.CountNonZero(binary);
+                int growth = ink - Cv2.CountNonZero(previous);
+                // Wait while a large fraction of the visible text is new. Do not
+                // commit a baseline: the next settled sample must still qualify.
+                if (growth > ink * 0.40)
+                {
+                    stable = false;
+                    decision = "wait-stable";
+                    return new PairFrameSample(false, false, false);
+                }
+                if (growth > ink * 0.16)
+                    stable = false;
+            }
 
             bool queueUnstableOcr = !empty && changed && !stable &&
                 (lastUnstableTicks == 0 ||
@@ -4628,7 +4652,7 @@ namespace GI_Subtitles.Views
             {
                 long matchStarted = diagnosticId != 0 ? Stopwatch.GetTimestamp() : 0;
                 matchMiss = !TryMatchOcrText(
-                    recognizedText,
+                    _overlaySession, data?.Matcher, debug, recognizedText,
                     out header,
                     out content,
                     out key,
@@ -4636,7 +4660,7 @@ namespace GI_Subtitles.Views
                     diagnosticId);
                 if (matchStarted != 0) matchCostMs = (Stopwatch.GetTimestamp() - matchStarted) * 1000.0 / Stopwatch.Frequency;
                 if (!matchMiss && !stableFrame &&
-                    !IsReliableProvisionalSubtitleMatch(recognizedText, original))
+                    !IsReliableProvisionalSubtitleMatch(recognizedText, key))
                 {
                     matchMiss = true;
                     provisionalMatchRejected = true;
@@ -4811,7 +4835,7 @@ namespace GI_Subtitles.Views
             MaybePlayPairVoice(key, content, header);
         }
 
-        private static bool IsReliableProvisionalSubtitleMatch(string recognizedText, string matchedSourceText)
+        internal static bool IsReliableProvisionalSubtitleMatch(string recognizedText, string matchedSourceText)
         {
             string recognized = NormalizeProvisionalSubtitleText(recognizedText);
             string matched = NormalizeProvisionalSubtitleText(matchedSourceText);
@@ -4820,7 +4844,11 @@ namespace GI_Subtitles.Views
                 return false;
             }
 
+            // Compare against the body key, excluding the speaker. A long exact
+            // prefix can identify a line before the final words have been drawn.
             int minimumLength = Math.Max(12, (int)Math.Ceiling(matched.Length * 0.75));
+            if (matched.Length >= 48)
+                minimumLength = Math.Max(32, (int)Math.Ceiling(matched.Length * 0.40));
             if (recognized.Length >= minimumLength &&
                 matched.StartsWith(recognized, StringComparison.Ordinal))
             {
@@ -4864,7 +4892,8 @@ namespace GI_Subtitles.Views
             return builder.ToString();
         }
 
-        private bool TryMatchOcrText(
+        internal static bool TryMatchOcrText(
+            LiveOverlaySession session, OptimizedMatcher matcher, bool debug,
             string recognizedText,
             out string header,
             out string content,
@@ -4882,9 +4911,9 @@ namespace GI_Subtitles.Views
                 return false;
             }
 
-            if (_overlaySession.TryGetCachedMatch(recognizedText, out string cachedRes))
+            if (session.TryGetCachedMatch(recognizedText, out string cachedRes))
             {
-                key = _overlaySession.GetCachedMatchKey(cachedRes);
+                key = session.GetCachedMatchKey(cachedRes);
                 original = key ?? "";
                 string[] parts = cachedRes.Split(new[] { "\n\n" }, StringSplitOptions.None);
                 if (parts.Length >= 2)
@@ -4905,14 +4934,14 @@ namespace GI_Subtitles.Views
                 }
                 if (string.IsNullOrWhiteSpace(content))
                 {
-                    _overlaySession.NoteMatchMiss();
+                    session.NoteMatchMiss();
                     return false;
                 }
 
                 return true;
             }
 
-            if (data == null || data.Matcher == null)
+            if (matcher == null)
             {
                 Logger.Log.Warn(
                     $"[OCR timing #{diagnosticId}] subtitleMatch=deferred, reason=matcher-not-ready, " +
@@ -4920,7 +4949,7 @@ namespace GI_Subtitles.Views
                 return false;
             }
 
-            MatchResult matchResult = data.Matcher.FindMatchWithHeaderSeparated(recognizedText, out key);
+            MatchResult matchResult = matcher.FindMatchWithHeaderSeparated(recognizedText, out key);
             if (matchStopwatch != null)
             {
                 Logger.Log.Debug(
@@ -4937,7 +4966,7 @@ namespace GI_Subtitles.Views
 
             if (string.IsNullOrWhiteSpace(content))
             {
-                _overlaySession.NoteMatchMiss();
+                session.NoteMatchMiss();
                 Logger.Log.Debug(
                     $"Ignore header-only subtitle match for {recognizedText}: header={header}, key={key}");
                 return false;
@@ -4945,7 +4974,7 @@ namespace GI_Subtitles.Views
 
             string res = string.IsNullOrEmpty(header) ? content : (header + "\n\n" + content);
             Logger.Log.Debug($"Convert ocrResult for {recognizedText}: header={header}, content={content}, key={key}");
-            _overlaySession.RememberMatch(recognizedText, res, key);
+            session.RememberMatch(recognizedText, res, key);
             return true;
         }
 
