@@ -158,6 +158,7 @@
     <Compile Include="TestTextSearchWindowCancellation.cs" />
     <Compile Include="TestUpdateChecker.cs" />
     <Compile Include="TestContent.cs" />
+    <Compile Include="TestSubtitleSampling.cs" />
     <Compile Include="TestVideo.cs" />
     <Compile Include="TestMemoryResourceOwnership.cs" />
     <Compile Include="TestOCR.cs" />

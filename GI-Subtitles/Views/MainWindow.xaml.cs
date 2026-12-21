@@ -1721,42 +1721,11 @@ namespace GI_Subtitles.Views
                     result.PreprocessMs += stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
 
                     stageStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
-                    bool stable = IsStableVsPrevious(
-                        binary,
-                        request.PreviousBinary,
-                        out double changeRatioFromPrevious);
-                    bool changed = IsChangedVsLastOcr(
-                        binary,
-                        request.PreviousOcrBinary,
-                        out double changeRatioFromLastOcr);
+                    var sample = DecidePairFrame(binary, empty, request.PreviousBinary, request.PreviousOcrBinary,
+                        ChangeThreshold, request.LastUnstableOcrTicks, Stopwatch.GetTimestamp(),
+                        out double changeRatioFromPrevious, out double changeRatioFromLastOcr, out string decision,
+                        out bool stable, out bool changed);
                     result.CompareMs += stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
-
-                    bool queueUnstableOcr = !empty && changed && !stable &&
-                        (request.LastUnstableOcrTicks == 0 ||
-                         Stopwatch.GetTimestamp() - request.LastUnstableOcrTicks >=
-                         Stopwatch.Frequency * UnstableSubtitleOcrIntervalMs / 1000L);
-                    PairFrameSample sample;
-                    string decision;
-                    if (empty && stable)
-                    {
-                        sample = PairFrameSample.StableNoText();
-                        decision = "clear-empty";
-                    }
-                    else if (changed && !empty && stable)
-                    {
-                        sample = PairFrameSample.ChangedAndStable();
-                        decision = "queue-ocr";
-                    }
-                    else if (queueUnstableOcr)
-                    {
-                        sample = PairFrameSample.ChangedWhileUnstable();
-                        decision = "queue-ocr-unstable";
-                    }
-                    else
-                    {
-                        sample = PairFrameSample.Unchanged();
-                        decision = stable ? "unchanged" : "wait-stable";
-                    }
 
                     result.Pairs.Add(new PairSamplingResult
                     {
@@ -3018,10 +2987,53 @@ namespace GI_Subtitles.Views
             return ratio < 0 ? "n/a" : ratio.ToString("F4");
         }
 
-        private bool IsStableVsPrevious(
+        internal static PairFrameSample DecidePairFrame(Mat binary, bool empty, Mat previous, Mat lastOcr,
+            double threshold, long lastUnstableTicks, long now,
+            out double changeRatioFromPrevious, out double changeRatioFromLastOcr, out string decision,
+            out bool stable, out bool changed)
+        {
+            stable = IsStableVsPrevious(
+                binary,
+                previous,
+                threshold, out changeRatioFromPrevious);
+            changed = IsChangedVsLastOcr(
+                binary,
+                lastOcr,
+                threshold, out changeRatioFromLastOcr);
+
+            bool queueUnstableOcr = !empty && changed && !stable &&
+                (lastUnstableTicks == 0 ||
+                 now - lastUnstableTicks >=
+                 Stopwatch.Frequency * UnstableSubtitleOcrIntervalMs / 1000L);
+            PairFrameSample sample;
+            if (empty && stable)
+            {
+                sample = PairFrameSample.StableNoText();
+                decision = "clear-empty";
+            }
+            else if (changed && !empty && stable)
+            {
+                sample = PairFrameSample.ChangedAndStable();
+                decision = "queue-ocr";
+            }
+            else if (queueUnstableOcr)
+            {
+                sample = PairFrameSample.ChangedWhileUnstable();
+                decision = "queue-ocr-unstable";
+            }
+            else
+            {
+                sample = PairFrameSample.Unchanged();
+                decision = stable ? "unchanged" : "wait-stable";
+            }
+
+            return sample;
+        }
+
+        private static bool IsStableVsPrevious(
             Mat currentBinary,
             Mat previous,
-            out double changeRatio)
+            double threshold, out double changeRatio)
         {
             changeRatio = -1;
             if (previous == null || currentBinary == null || currentBinary.Empty())
@@ -3039,14 +3051,14 @@ namespace GI_Subtitles.Views
                 Cv2.Absdiff(currentBinary, previous, diff);
                 int nonZero = Cv2.CountNonZero(diff);
                 changeRatio = (double)nonZero / (diff.Rows * diff.Cols);
-                return changeRatio <= ChangeThreshold;
+                return changeRatio <= threshold;
             }
         }
 
-        private bool IsChangedVsLastOcr(
+        private static bool IsChangedVsLastOcr(
             Mat currentBinary,
             Mat lastOcr,
-            out double changeRatio)
+            double threshold, out double changeRatio)
         {
             changeRatio = -1;
             if (lastOcr == null)
@@ -3064,7 +3076,7 @@ namespace GI_Subtitles.Views
                 Cv2.Absdiff(currentBinary, lastOcr, diff);
                 int nonZero = Cv2.CountNonZero(diff);
                 changeRatio = (double)nonZero / (diff.Rows * diff.Cols);
-                return changeRatio > ChangeThreshold;
+                return changeRatio > threshold;
             }
         }
 
@@ -6066,7 +6078,7 @@ namespace GI_Subtitles.Views
         /// </summary>
         /// <param name="src">Original Mat (BGR)</param>
         /// <returns>Binary Mat; if failed, return null</returns>
-        private Mat PreprocessToBinary(Mat src)
+        internal static Mat PreprocessToBinary(Mat src)
         {
             if (src == null || src.Empty())
             {

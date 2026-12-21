@@ -1170,7 +1170,7 @@ namespace GI_Subtitles.Views
             return bitmapSource;
         }
 
-        private void ProcessVideo_Click(object sender, RoutedEventArgs e)
+        private async void ProcessVideo_Click(object sender, RoutedEventArgs e)
         {
             if (string.IsNullOrEmpty(_videoPath))
             {
@@ -1212,6 +1212,9 @@ namespace GI_Subtitles.Views
             string originSrtPath = System.IO.Path.Combine(videoDir, $"{videoName}_origin.srt");
             string officialSrtPath = System.IO.Path.Combine(videoDir, $"{videoName}_official.srt");
 
+            var path = _videoPath;
+            var region = SelectedRegion;
+            var matcher = _matcher;
             // Clear the previous subtitle list
             Subtitles.Clear();
             _currentSrtEntries.Clear();
@@ -1220,133 +1223,72 @@ namespace GI_Subtitles.Views
             ProcessVideo.IsEnabled = false;
             ProgressPanel.Visibility = Visibility.Visible;
             ProgressBar.Value = 0;
-            ProgressStatusText.Text = "Processing...";
+            ProgressStatusText.Text = "处理中...";
+            ProgressStatusText.ToolTip = null;
             ExportSrtButton.Visibility = Visibility.Collapsed;
 
-            // Run in the background thread (to avoid blocking the UI)
-            Task.Run(() =>
+            bool completed = false;
+            RegionControls.IsEnabled = PreviewBorder.IsEnabled = AllowDrop = false;
+            SubtitleListBox.IsEnabled = AddToSubtitleButton.IsEnabled = false;
+            try
             {
-                try
+                using var generator = new VideoProcessor(path, region, detectionFps, minDurationMs, limitToFirstMinute);
+                // Capture the UI synchronization context so additions arrive in scan order.
+                var progress = new Progress<ProgressInfo>(info =>
                 {
-                    var generator = new VideoProcessor(
-                        _videoPath,
-                        SelectedRegion,
-                        detectionFps: detectionFps,
-                        minDurationMs: minDurationMs,
-                        limitToFirstMinute: limitToFirstMinute
-                    );
-
-                    var progress = new Progress<ProgressInfo>(info =>
-                    {
-                        Dispatcher.Invoke(() =>
-                        {
-                            // Update the progress
-                            if (info.TotalTime > 0)
-                            {
-                                double progressPercent = (info.CurrentTime / info.TotalTime) * 100;
-                                ProgressBar.Value = Math.Min(100, Math.Max(0, progressPercent));
-                            }
-
-                            // Update the speed display
-                            ProgressSpeedText.Text = $"[x{info.SpeedRatio:F1}]";
-                            if (info.SpeedRatio > 1)
-                                ProgressSpeedText.Foreground = new SolidColorBrush(Colors.Green);
-                            else
-                                ProgressSpeedText.Foreground = new SolidColorBrush(Colors.Red);
-
-                            // Update the time display
-                            var currentSpan = TimeSpan.FromSeconds(info.CurrentTime);
-                            var totalSpan = TimeSpan.FromSeconds(info.TotalTime);
-                            ProgressCurrentTimeText.Text = FormatTimeSpan(currentSpan);
-                            ProgressTotalTimeText.Text = FormatTimeSpan(totalSpan);
-
-                            if (info.LatestSubtitle != null)
-                            {
-                                UpsertMatchedSubtitle(info.LatestSubtitle);
-                            }
-
-                        });
-                    });
-
-                    var rawEntries = generator.GenerateSrt(engine, originSrtPath, progress);
-                    var matchedEntries = rawEntries
-                        .Where(entry => entry != null && ContainsValidLanguage(entry.Text))
-                        .Select(CreateMatchedSubtitle)
-                        .ToList();
-
-                    WriteSrtFile(originSrtPath, matchedEntries, officialTrack: false);
-                    WriteSrtFile(officialSrtPath, matchedEntries, officialTrack: true);
-
-                    Dispatcher.Invoke(() =>
-                    {
-                        _currentSrtEntries.Clear();
-                        _currentSrtEntries.AddRange(matchedEntries);
-                        RefreshSubtitleList();
-
-                        ProgressStatusText.Text = $"处理完成（{matchedEntries.Count} 条）";
-                        ProgressBar.Value = 100;
-                        ProgressSpeedText.Foreground = new SolidColorBrush(Colors.Green);
-                        ExportSrtButton.Visibility = matchedEntries.Count > 0
-                            ? Visibility.Visible
-                            : Visibility.Collapsed;
-                        ProcessVideo.IsEnabled = true;
-                    });
-
-                    Logger.Log.Info(
-                        $"Subtitles generated successfully!\nOrigin: {originSrtPath}\nOfficial: {officialSrtPath}\nSubtitle count: {Subtitles.Count}");
-                }
-                catch (Exception ex)
+                    if (completed) return;
+                    ProgressBar.Value = Math.Min(100, info.CurrentTime / info.TotalTime * 100);
+                    ProgressSpeedText.Text = $"[x{info.SpeedRatio:F1}]";
+                    ProgressSpeedText.Foreground = info.SpeedRatio > 1 ? System.Windows.Media.Brushes.Green : System.Windows.Media.Brushes.Red;
+                    ProgressCurrentTimeText.Text = FormatTimeSpan(TimeSpan.FromSeconds(info.CurrentTime));
+                    ProgressTotalTimeText.Text = FormatTimeSpan(TimeSpan.FromSeconds(info.TotalTime));
+                    if (info.LatestSubtitle != null) UpsertMatchedSubtitle(info.LatestSubtitle);
+                });
+                var entries = await Task.Run(() =>
                 {
-                    Logger.Log.Error($"Processing failed: {ex.Message}");
-                    Dispatcher.Invoke(() =>
-                    {
-                        ProgressStatusText.Text = "处理失败";
-                        ProcessVideo.IsEnabled = true;
-                        MessageBox.Show($"视频处理失败：{ex.Message}", "错误",
-                            MessageBoxButton.OK, MessageBoxImage.Error);
-                    });
-                }
-            });
+                    var result = generator.GenerateSrt(engine, originSrtPath, progress, matcher);
+                    WriteSrtFile(officialSrtPath, result, officialTrack: true);
+                    return result;
+                });
+                _currentSrtEntries.Clear();
+                _currentSrtEntries.AddRange(entries);
+                RefreshSubtitleList();
+                int matched = entries.Count(x => !string.IsNullOrEmpty(x.OfficialText));
+                ProgressStatusText.Text = $"完成 {entries.Count} 条，官方匹配 {matched} 条";
+                ProgressStatusText.ToolTip = generator.Statistics;
+                ProgressBar.Value = 100;
+                ExportSrtButton.Visibility = entries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                Logger.Log.Info($"视频处理完成，官方匹配 {matched}/{entries.Count}，文件 {originSrtPath}、{officialSrtPath}");
+            }
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                ProgressStatusText.Text = "处理失败";
+                MessageBox.Show($"视频处理失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            finally
+            {
+                completed = true;
+                RegionControls.IsEnabled = PreviewBorder.IsEnabled = AllowDrop = true;
+                SubtitleListBox.IsEnabled = AddToSubtitleButton.IsEnabled = true;
+                ProcessVideo.IsEnabled = true;
+            }
         }
 
-        private void UpsertMatchedSubtitle(SrtEntry source)
+        private void UpsertMatchedSubtitle(SrtEntry matched)
         {
-            if (source == null || !ContainsValidLanguage(source.Text))
+            int index = matched.Index - 1;
+            if (index == _currentSrtEntries.Count)
             {
-                return;
-            }
-
-            SrtEntry matched = CreateMatchedSubtitle(source);
-            int index = _currentSrtEntries.FindIndex(entry => entry.Index == matched.Index);
-
-            if (index >= 0)
-            {
-                _currentSrtEntries[index] = matched;
+                _currentSrtEntries.Add(matched);
+                Subtitles.Add(ToSubtitleItem(matched));
             }
             else
             {
-                _currentSrtEntries.Add(matched);
-                _currentSrtEntries.Sort((left, right) => left.Index.CompareTo(right.Index));
+                _currentSrtEntries[index] = matched;
+                Subtitles[index] = ToSubtitleItem(matched);
             }
-
-            RefreshSubtitleList();
-        }
-
-        private SrtEntry CreateMatchedSubtitle(SrtEntry source)
-        {
-            string key;
-            MatchResult match = _matcher.FindMatchWithHeaderSeparated(source.Text, out key);
-            string officialText = JoinSubtitleParts(match.MatchedHeader, match.MatchedContent);
-
-            return new SrtEntry
-            {
-                Index = source.Index,
-                StartTime = source.StartTime,
-                EndTime = source.EndTime,
-                Text = source.Text,
-                OfficialText = officialText,
-                MatchKey = officialText
-            };
+            SubtitleListBox.ScrollIntoView(Subtitles[index]);
         }
 
         private static string JoinSubtitleParts(string header, string content)
@@ -1357,21 +1299,24 @@ namespace GI_Subtitles.Views
             return string.Join("\n", parts);
         }
 
+        private SubtitleItem ToSubtitleItem(SrtEntry entry) =>
+            new SubtitleItem
+            {
+                TimeRange = $"{FormatTimeSpan(entry.StartTime)} --> {FormatTimeSpan(entry.EndTime)}",
+                RecognizedText = entry.Text,
+                OfficialText = entry.OfficialText,
+                MatchKey = entry.MatchKey,
+                Lines = new List<string> { entry.Text, entry.OfficialText },
+                StartTimeSeconds = entry.StartTime.TotalSeconds,
+                EndTimeSeconds = entry.EndTime.TotalSeconds
+            };
+
         private void RefreshSubtitleList()
         {
             Subtitles.Clear();
             foreach (var entry in _currentSrtEntries)
             {
-                Subtitles.Add(new SubtitleItem
-                {
-                    TimeRange = $"{FormatTimeSpan(entry.StartTime)} --> {FormatTimeSpan(entry.EndTime)}",
-                    RecognizedText = entry.Text,
-                    OfficialText = entry.OfficialText,
-                    MatchKey = entry.MatchKey,
-                    Lines = new List<string> { entry.Text, entry.OfficialText },
-                    StartTimeSeconds = entry.StartTime.TotalSeconds,
-                    EndTimeSeconds = entry.EndTime.TotalSeconds
-                });
+                Subtitles.Add(ToSubtitleItem(entry));
             }
 
             if (SubtitleListBox.Items.Count > 0)
@@ -1627,126 +1572,6 @@ namespace GI_Subtitles.Views
         {
             // Keep this method for backward compatibility, but actually use ProcessVideo_Click
             ProcessVideo_Click(null, null);
-        }
-
-        // Check if the text contains Chinese, Japanese or English
-        private bool ContainsValidLanguage(string text)
-        {
-            if (string.IsNullOrWhiteSpace(text))
-                return false;
-
-            bool hasChinese = false;
-            bool hasJapanese = false;
-            bool hasEnglish = false;
-
-            foreach (char c in text)
-            {
-                // Check Chinese (CJK unified Han characters)
-                if (c >= 0x4E00 && c <= 0x9FFF)
-                {
-                    hasChinese = true;
-                }
-                // Check Japanese hiragana
-                else if (c >= 0x3040 && c <= 0x309F)
-                {
-                    hasJapanese = true;
-                }
-                // Check Japanese katakana
-                else if (c >= 0x30A0 && c <= 0x30FF)
-                {
-                    hasJapanese = true;
-                }
-                // Check English
-                else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
-                {
-                    hasEnglish = true;
-                }
-            }
-
-            return hasChinese || hasJapanese || hasEnglish;
-        }
-
-        // Improved similarity calculation: check if the text contains or overlaps significantly
-        private bool IsTextSimilar(string text1, string text2, double threshold = 0.8)
-        {
-            if (string.IsNullOrEmpty(text1) || string.IsNullOrEmpty(text2))
-                return false;
-
-            // 1. Completely the same
-            if (text1 == text2)
-                return true;
-
-            // 2. Check if one contains the other (handle prefix/suffix cases)
-            if (text1.Contains(text2) || text2.Contains(text1))
-            {
-                return true;
-            }
-
-            // 3. Use the edit distance to calculate the similarity
-            var similarity = CalculateLevenshteinSimilarity(text1, text2);
-            return similarity >= threshold;
-        }
-
-        // Subtitle merging logic copied from VideoProcessor
-        private SrtEntry AddOrMergeSubtitle(List<SrtEntry> entries, string text, double start, double end)
-        {
-            // Filter: if the subtitle does not contain English, Chinese or Japanese, filter it out
-            if (!ContainsValidLanguage(text))
-            {
-                // Return null means it is filtered out, not added to the list
-                return null;
-            }
-
-            if (entries.Count > 0)
-            {
-                var last = entries[entries.Count - 1];
-
-                // 1. The text is completely the same, merge
-                if (last.Text == text)
-                {
-                    last.EndTime = TimeSpan.FromSeconds(end);
-                    return last;
-                }
-
-                // 2. The text similarity is high, and the time overlaps or is adjacent, merge
-                double gap = start - last.EndTime.TotalSeconds;
-                if (gap < 2.0 && IsTextSimilar(last.Text, text, 0.8))
-                {
-                    // Similar merge, take the longer one
-                    if (text.Length > last.Text.Length) last.Text = text;
-                    last.EndTime = TimeSpan.FromSeconds(end);
-                    return last;
-                }
-            }
-
-            var newEntry = new SrtEntry
-            {
-                Index = entries.Count + 1,
-                StartTime = TimeSpan.FromSeconds(start),
-                EndTime = TimeSpan.FromSeconds(end),
-                Text = text
-            };
-            entries.Add(newEntry);
-            return newEntry;
-        }
-
-        private double CalculateLevenshteinSimilarity(string s1, string s2)
-        {
-            if (string.IsNullOrEmpty(s1) || string.IsNullOrEmpty(s2)) return 0;
-            int len1 = s1.Length;
-            int len2 = s2.Length;
-            var d = new int[len1 + 1, len2 + 1];
-            for (int i = 0; i <= len1; i++) d[i, 0] = i;
-            for (int j = 0; j <= len2; j++) d[0, j] = j;
-            for (int i = 1; i <= len1; i++)
-            {
-                for (int j = 1; j <= len2; j++)
-                {
-                    int cost = (s1[i - 1] == s2[j - 1]) ? 0 : 1;
-                    d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1), d[i - 1, j - 1] + cost);
-                }
-            }
-            return 1.0 - (double)d[len1, len2] / Math.Max(len1, len2);
         }
 
         private void ManualMatchButton_Click(object sender, RoutedEventArgs e)
