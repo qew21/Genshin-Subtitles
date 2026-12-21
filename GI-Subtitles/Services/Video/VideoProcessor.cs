@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Linq;
 using GI_Subtitles.Services.Translation;
 using Newtonsoft.Json;
@@ -55,9 +56,18 @@ namespace GI_Subtitles.Services.Video
             (long)Math.Round(sample * (fps / Math.Min(fps, rate)));
 
         public List<SrtEntry> GenerateSrt(PaddleOCREngine engine, string outputSrtPath,
-            IProgress<ProgressInfo> progress = null, OptimizedMatcher matcher = null)
+            IProgress<ProgressInfo> progress = null, OptimizedMatcher matcher = null,
+            string officialPath = null, CancellationToken cancellation = default)
         {
             if (engine == null) throw new ArgumentNullException(nameof(engine));
+            return Extract(frame => engine.DetectTextFromMat(frame)?.Text, outputSrtPath, progress, matcher, officialPath, cancellation);
+        }
+
+        internal List<SrtEntry> Extract(Func<Mat, string> recognize, string outputSrtPath,
+            IProgress<ProgressInfo> progress = null, OptimizedMatcher matcher = null,
+            string officialPath = null, CancellationToken cancellation = default)
+        {
+            cancellation.ThrowIfCancellationRequested();
             if (!File.Exists(_videoPath)) throw new FileNotFoundException("Video file not found.", _videoPath);
             using var capture = new VideoCapture(_videoPath);
             if (!capture.IsOpened()) throw new InvalidOperationException("Cannot open video file.");
@@ -88,9 +98,10 @@ namespace GI_Subtitles.Services.Video
                 if (segment.FrameCount == 1 && _minDurationMs >= 1000 / Math.Min(_detectionFps, fps)) return;
                 SrtEntry Read(Mat candidate)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     Attempts++;
                     string text;
-                    try { text = engine.DetectTextFromMat(candidate)?.Text?.Trim(); }
+                    try { text = recognize(candidate)?.Trim(); }
                     catch (Exception ex)
                     {
                         throw new InvalidOperationException($"OCR 失败，视频位置 {TimeSpan.FromSeconds(segment.Start)}：{ex.Message}", ex);
@@ -111,23 +122,30 @@ namespace GI_Subtitles.Services.Video
             double time = 0;
             for (long index = 0; index < count && index / fps < duration; index++)
             {
+                cancellation.ThrowIfCancellationRequested();
                 if (!capture.Grab())
                     throw new InvalidDataException($"视频提前结束，无法读取第 {index + 1}/{count} 帧。");
                 if (index != next) continue;
                 if (!capture.Retrieve(frame) || frame.Empty())
                     throw new InvalidDataException($"无法解码第 {index + 1} 帧。");
                 if (_ocrRegion.X < 0 || _ocrRegion.Y < 0 || _ocrRegion.Width <= 0 || _ocrRegion.Height <= 0 ||
-                    _ocrRegion.Right > frame.Width || _ocrRegion.Bottom > frame.Height)
+                    _ocrRegion.Width > frame.Width - _ocrRegion.X || _ocrRegion.Height > frame.Height - _ocrRegion.Y)
                     throw new InvalidDataException("识别区域超出视频范围，请重新框选。");
                 double pts = capture.PosMsec / 1000;
-                time = pts > time && pts < duration ? pts : index / fps;
+                // Some decoders return zero or stale timestamps after a valid PTS.
+                // Falling back to index/fps must never put a later frame before its predecessor.
+                double timestamp = pts > time && pts < duration ? pts : index / fps;
+                if (index > 0 && timestamp <= time)
+                    throw new InvalidDataException($"视频第 {index + 1} 帧时间戳异常，请转换为恒定帧率视频后重试。");
+                time = timestamp;
                 using var roi = new Mat(frame, _ocrRegion);
                 segment.Accept(roi, time, Flush);
                 next = SampleIndex(++Samples, fps, _detectionFps);
                 if (Samples % 10 == 0) Report(time);
             }
             Flush(duration);
-            WriteSrtFile(outputSrtPath, entries);
+            cancellation.ThrowIfCancellationRequested();
+            WriteTracks(outputSrtPath, officialPath, entries);
             Report(duration, null, true);
             Common.Logger.Log.Info($"视频提取完成：{Statistics}，字幕 {entries.Count} 条，耗时 {watch.Elapsed.TotalSeconds:F1}s");
             return entries;
@@ -257,18 +275,80 @@ namespace GI_Subtitles.Services.Video
             }
         }
 
-        private void WriteSrtFile(string path, List<SrtEntry> entries)
+        // Stage both tracks before replacing either. Keep the old original until
+        // the second replacement succeeds, including when another app holds it open.
+        internal static void WriteTracks(string origin, string official, List<SrtEntry> entries)
+        {
+            if (official != null && string.Equals(Path.GetFullPath(origin), Path.GetFullPath(official),
+                StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("原文和官方字幕不能使用同一文件。");
+
+            string suffix = "." + Guid.NewGuid().ToString("N");
+            string first = origin + suffix + ".tmp";
+            string second = official == null ? null : official + suffix + ".tmp";
+            string backup = origin + suffix + ".bak";
+            try
+            {
+                WriteTrack(first, entries, false);
+                if (second != null) WriteTrack(second, entries, true);
+
+                bool existed = File.Exists(origin);
+                if (existed) File.Replace(first, origin, backup);
+                else File.Move(first, origin);
+                try
+                {
+                    if (second != null)
+                    {
+                        if (File.Exists(official)) File.Replace(second, official, null);
+                        else File.Move(second, official);
+                    }
+                }
+                catch (Exception writeError)
+                {
+                    try
+                    {
+                        if (existed) File.Replace(backup, origin, null);
+                        else File.Delete(origin);
+                    }
+                    catch (Exception rollbackError)
+                    {
+                        throw new IOException($"字幕保存和回滚均失败，请检查 {origin} 和备份 {backup}。",
+                            new AggregateException(writeError, rollbackError));
+                    }
+                    throw;
+                }
+                if (existed) Cleanup(backup);
+            }
+            finally
+            {
+                Cleanup(first);
+                if (second != null) Cleanup(second);
+            }
+        }
+
+        private static void Cleanup(string path)
+        {
+            try { File.Delete(path); }
+            catch (Exception ex) { Common.Logger.Log.Warn($"无法清理字幕临时文件 {path}: {ex.Message}"); }
+        }
+
+        private static void WriteTrack(string path, List<SrtEntry> entries, bool official)
         {
             using var writer = new StreamWriter(path, false, Encoding.UTF8);
-            for (int i = 0; i < entries.Count; i++)
+            int index = 1;
+            foreach (var entry in entries)
             {
-                var entry = entries[i];
-                writer.WriteLine(i + 1);
-                writer.WriteLine($"{entry.StartTime:hh\\:mm\\:ss\\,fff} --> {entry.EndTime:hh\\:mm\\:ss\\,fff}");
-                writer.WriteLine(entry.Text);
+                string text = official ? entry.OfficialText : entry.Text;
+                if (string.IsNullOrWhiteSpace(text)) continue;
+                writer.WriteLine(index++);
+                writer.WriteLine($"{Timestamp(entry.StartTime)} --> {Timestamp(entry.EndTime)}");
+                writer.WriteLine(text);
                 writer.WriteLine();
             }
         }
+
+        private static string Timestamp(TimeSpan time) =>
+            $"{(long)time.TotalHours:D2}:{time.Minutes:D2}:{time.Seconds:D2},{time.Milliseconds:D3}";
 
         public void Dispose()
         {

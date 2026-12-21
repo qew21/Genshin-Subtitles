@@ -13,6 +13,36 @@ namespace GI_Test
     public class TestOverlayGeometry
     {
         [STATestMethod]
+        public void SelectionWindowMapsBothCornersBeforeClosing()
+        {
+            var window = new Screenshot.RegionSelectionWindow
+            {
+                WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+                ShowActivated = false, ShowInTaskbar = false, IsHitTestVisible = false,
+                AllowsTransparency = true, Opacity = 0
+            };
+            try
+            {
+                var background = (System.Windows.Controls.Image)window.FindName("BackgroundImage");
+                background.Source = new System.Windows.Media.Imaging.WriteableBitmap(320, 180, 96, 96, PixelFormats.Bgra32, null);
+                var desktop = new Rectangle(-5760, -740, 7680, 1820);
+                var hwnd = new WindowInteropHelper(window).EnsureHandle();
+                Assert.IsTrue(OverlayGeometry.FitWindow(hwnd, desktop));
+                window.Show();
+                window.UpdateLayout();
+                Assert.AreEqual(window.ActualWidth, background.ActualWidth, 0.1);
+                Assert.AreEqual(window.ActualHeight, background.ActualHeight, 0.1);
+                foreach (var pixels in new[] { new Rect(-1150, -500, 350, 149), new Rect(373, 906, 1066, 151),
+                    new Rect(-20, 15, 100, 80) })
+                {
+                    var local = new Rect(window.PointFromScreen(pixels.TopLeft), window.PointFromScreen(pixels.BottomRight));
+                    Assert.AreEqual(pixels, window.ToScreenPixels(local));
+                }
+            }
+            finally { window.Close(); }
+        }
+
+        [STATestMethod]
         public void RefitTransparentWindow_AfterDesktopChanges_CoversPhysicalBounds()
         {
             var window = CreateWindow(new Canvas());
@@ -35,7 +65,7 @@ namespace GI_Test
                 {
                     Assert.IsTrue(OverlayGeometry.FitWindow(hwnd, desktop));
                     window.UpdateLayout();
-                    Assert.IsTrue(OverlayGeometry.GetWindowRect(hwnd, out var actual));
+                    Assert.IsTrue(Screenshot.DesktopWindow.GetWindowRect(hwnd, out var actual));
                     Assert.AreEqual(desktop, actual.Rectangle);
                     AssertPixel(canvas, new Point(), desktop.Left, desktop.Top);
                     AssertPixel(canvas, new Point(canvas.ActualWidth, canvas.ActualHeight), desktop.Right, desktop.Bottom);

@@ -95,12 +95,10 @@ namespace GI_Subtitles.Views
         private const int DebugSamplingOverlayEntryLimit = 8;
         private const int DebugSamplingMaxLineCells = 46;
         private const long DebugOverlayMaxFilterPixels = 220000;
-        private const long DebugOverlayMaxFastFilterPixels = 400000;
         private const double DebugSamplingPanelWidth = 350;
         // Sampling runs every ~400 ms here; leave margin for timer jitter so each changed frame is eligible.
         private const int UnstableSubtitleOcrIntervalMs = 300;
-        private static int _debugOverlayFilteringDisabled;
-        private static int _debugOverlayFilterWarningLogged;
+        private static long _debugFastFilterUntil;
         private static int _debugOverlayFilterSlowWarningLogged;
         private readonly List<string> _debugSamplingOverlayEntries = new List<string>();
         private readonly Dictionary<DispatcherOperation, long> _dispatcherOperationStartTicks =
@@ -231,14 +229,14 @@ namespace GI_Subtitles.Views
                 QueueDisplayRefresh();
             }
             const uint noSize = 1, noMove = 2, noActivate = 0x10;
-            bool raised = OverlayGeometry.SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, noSize | noMove | noActivate);
+            bool raised = Screenshot.DesktopWindow.SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, noSize | noMove | noActivate);
             int error = raised ? 0 : Marshal.GetLastWin32Error();
             bool topmost = (GetWindowLong(hwnd, GwlExStyle) & wsExTopmost) != 0;
             bool visible = IsWindowVisible(hwnd);
             bool failed = !raised || !topmost || !visible || Opacity == 0;
             if (failed && _reportedOverlayFailure && reason == "tick") return;
             _reportedOverlayFailure = failed;
-            string rect = OverlayGeometry.GetWindowRect(hwnd, out OverlayGeometry.Bounds r)
+            string rect = Screenshot.DesktopWindow.GetWindowRect(hwnd, out Screenshot.DesktopWindow.Bounds r)
                 ? $"{r.Left},{r.Top},{r.Right},{r.Bottom}"
                 : $"error={Marshal.GetLastWin32Error()}";
             string message = $"[Overlay] reason={reason} hwnd={hwnd} foreground={foreground} " +
@@ -1017,18 +1015,13 @@ namespace GI_Subtitles.Views
                     : 1.0);
         }
 
-        private static void FilterDebugOverlayPixels(
+        internal static void FilterDebugOverlayPixels(
             Bitmap bitmap,
             List<System.Drawing.Rectangle> colorKeyBounds,
             List<System.Drawing.Rectangle> controlBounds,
             System.Drawing.Rectangle panelBounds,
             double panelScale)
         {
-            if (Interlocked.CompareExchange(ref _debugOverlayFilteringDisabled, 0, 0) != 0)
-            {
-                return;
-            }
-
             System.Drawing.Imaging.PixelFormat format = bitmap.PixelFormat;
             int bytesPerPixel;
             if (format == System.Drawing.Imaging.PixelFormat.Format24bppRgb)
@@ -1062,21 +1055,10 @@ namespace GI_Subtitles.Views
             }
 
             long scanPixels = (long)scanBounds.Width * scanBounds.Height;
-            if (scanPixels > DebugOverlayMaxFilterPixels)
+            // Never pass the debug text through unfiltered. On a large panel or
+            // after a slow frame, remove its color key without restoring the fill.
+            if (scanPixels > DebugOverlayMaxFilterPixels || Stopwatch.GetTimestamp() < Interlocked.Read(ref _debugFastFilterUntil))
             {
-                if (scanPixels > DebugOverlayMaxFastFilterPixels)
-                {
-                    if (Interlocked.Exchange(ref _debugOverlayFilterWarningLogged, 1) == 0)
-                    {
-                        Logger.Log.Warn(
-                            $"Debug overlay filtering skipped to protect capture speed: " +
-                            $"{scanBounds.Width}x{scanBounds.Height} pixels exceeds the " +
-                            $"{DebugOverlayMaxFastFilterPixels}-pixel limit.");
-                    }
-                    return;
-                }
-
-                long fastStarted = Stopwatch.GetTimestamp();
                 FilterDebugOverlayPixelsFast(
                     bitmap,
                     format,
@@ -1084,7 +1066,6 @@ namespace GI_Subtitles.Views
                     colorKeyBounds,
                     panelBounds,
                     scanBounds);
-                DisableDebugOverlayFilteringIfSlow(fastStarted);
                 return;
             }
 
@@ -1175,7 +1156,7 @@ namespace GI_Subtitles.Views
                 bitmap.UnlockBits(data);
             }
 
-            DisableDebugOverlayFilteringIfSlow(started);
+            PreferFastDebugFilterIfSlow(started);
         }
 
         private static unsafe void FilterDebugOverlayPixelsFast(
@@ -1226,16 +1207,16 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private static void DisableDebugOverlayFilteringIfSlow(long started)
+        internal static void PreferFastDebugFilterIfSlow(long started)
         {
             double elapsedMs = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
             if (elapsedMs >= 10.0)
             {
-                Interlocked.Exchange(ref _debugOverlayFilteringDisabled, 1);
+                Interlocked.Exchange(ref _debugFastFilterUntil, Stopwatch.GetTimestamp() + 5L * Stopwatch.Frequency);
                 if (Interlocked.Exchange(ref _debugOverlayFilterSlowWarningLogged, 1) == 0)
                 {
                     Logger.Log.Warn(
-                        $"Debug overlay filtering took {elapsedMs:F1} ms; filtering is disabled for later captures.");
+                        $"Debug overlay filtering took {elapsedMs:F1} ms; using fast color filtering for 5 seconds.");
                 }
             }
         }
@@ -5635,12 +5616,15 @@ namespace GI_Subtitles.Views
                         return extra;
                     }
                     _dialogueOptionMissCount = 0;
-                    changeReason = _dialogueOptionSnapshot == null ? "first-or-retry" :
+                    changeReason = _dialogueOptionSnapshot == null ? "first" :
                         _dialogueOptionSnapshot.ChangeReason(optionFrame, screen, relativeTextRegion, markerRows);
+                    if (changeReason == null && _dialogueOptionSnapshot.RetryDue(scanTime))
+                        changeReason = "retry";
                     if (changeReason != null)
                     {
                         double scale = Math.Min(screenMat.Width / 1920.0, screenMat.Height / 1080.0);
-                        var snapshot = new DialogueOptionSnapshot(optionFrame, screen, relativeTextRegion, markerRows, scale);
+                        var snapshot = changeReason == "retry" ? _dialogueOptionSnapshot :
+                            new DialogueOptionSnapshot(optionFrame, screen, relativeTextRegion, markerRows, scale);
                         HoldDialogueOptionFrames(
                             optionFrame.Clone(),
                             new System.Drawing.Point(
@@ -5757,9 +5741,11 @@ namespace GI_Subtitles.Views
                 });
                 frame?.Dispose();
                 _isOcrRunning = false;
-                // Never suppress the retry of an empty, failed or invalidated OCR.
-                if ((miss || staleWork) && ReferenceEquals(_dialogueOptionSnapshot, snapshot))
-                    _dialogueOptionSnapshot = null;
+                if (ReferenceEquals(_dialogueOptionSnapshot, snapshot))
+                {
+                    if (staleWork) _dialogueOptionSnapshot = null;
+                    else snapshot.RecordResult(!miss, DateTime.UtcNow);
+                }
                 if (recognitionEpoch == _recognitionEpoch && string.Equals(ocrGame, _overlaySession.AppliedGame, StringComparison.Ordinal))
                 {
                     _overlaySession.CompleteOcr(miss, ocrText: miss ? null : ocrText);

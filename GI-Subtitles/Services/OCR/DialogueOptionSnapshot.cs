@@ -25,6 +25,19 @@ namespace GI_Subtitles.Services.OCR
                 AddTextLine(frame, y - crop.Y - radius, y - crop.Y + radius);
         }
 
+        private int _failures;
+        private DateTime _retryAt;
+
+        // Empty OCR results can be transient. Retry promptly once, then back off
+        // for unchanged pixels only. A real change creates a new snapshot immediately.
+        internal void RecordResult(bool recognized, DateTime now)
+        {
+            _failures = recognized ? 0 : Math.Min(_failures + 1, 4);
+            if (_failures > 0) _retryAt = now.AddMilliseconds(400 * (1 << (_failures - 1)));
+        }
+
+        internal bool RetryDue(DateTime now) => _failures > 0 && now >= _retryAt;
+
         internal void AddTextLine(Mat frame, int top, int bottom)
         {
             top = Math.Max(0, top);
