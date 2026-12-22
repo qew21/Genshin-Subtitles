@@ -157,6 +157,7 @@
     <Compile Include="Views\SettingsWindow.SubtitlePreview.cs" />
     <Compile Include="Core\Overlay\GameAutoRecognition.cs" />
     <Compile Include="Views\MainWindow.AutoRecognition.cs" />
+    <Compile Include="Views\MainWindow.DialoguePointer.cs" />
     <Compile Include="Core\Config\Config.cs" />
     <Compile Include="Core\Config\IConfigMap.cs" />
     <Compile Include="Core\Config\AppConfigMap.cs" />
@@ -201,12 +202,15 @@
     <Compile Include="Common\WutheringTextMapSource.cs" />
     <Compile Include="Core\Favorites\FavoriteStore.cs" />
     <Compile Include="Core\Input\HotkeySettings.cs" />
+    <Compile Include="Core\Input\DialoguePointerInput.cs" />
     <Compile Include="Models\GameConfig.cs" />
     <Compile Include="Models\GameConfigStore.cs" />
     <Compile Include="Models\GameMetadata.cs" />
     <Compile Include="Services\OCR\ImageProcessor.cs" />
     <Compile Include="Services\Audio\LocalVoiceFileResolver.cs" />
     <Compile Include="Services\OCR\DialogueOptionDetector.cs" />
+    <Compile Include="Services\OCR\DialogueButtonLocator.cs" />
+    <Compile Include="Services\OCR\DialogueChoiceTracker.cs" />
     <Compile Include="Services\OCR\DialogueOptionSnapshot.cs" />
     <Compile Include="Services\OCR\DarkScreenSubtitleDetector.cs" />
     <Compile Include="Core\UI\INotifyIcon.cs" />

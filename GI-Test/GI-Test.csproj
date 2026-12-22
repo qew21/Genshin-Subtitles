@@ -165,6 +165,10 @@
     <Compile Include="TestMemoryResourceOwnership.cs" />
     <Compile Include="TestOCR.cs" />
     <Compile Include="TestDarkScreenSubtitleDetector.cs" />
+    <Compile Include="TestDialogueHoverPreview.cs" />
+    <Compile Include="TestDialogueButtonLocator.cs" />
+    <Compile Include="TestDialogueChoiceTracker.cs" />
+    <Compile Include="TestDialoguePointerInput.cs" />
     <Compile Include="TestLiveOverlaySessionOcrInterval.cs" />
     <Compile Include="TestLiveOverlaySessionHint.cs" />
     <Compile Include="TestHintScreenSelection.cs" />

@@ -1,0 +1,218 @@
+using System;
+using System.Linq;
+using GI_Subtitles.Core.Overlay;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace GI_Test
+{
+    [TestClass]
+    public class TestDialogueHoverPreview
+    {
+        private DateTime _now = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+
+        private LiveOverlaySession StartSession()
+        {
+            var session = new LiveOverlaySession(new IntervalStore(), null, () => _now, "Genshin");
+            session.SetCapture(0, new OverlayRect(10, 80, 200, 30));
+            session.SetDisplay(0, new OverlayRect(20, 40, 250, 35));
+            session.SetDialogueOptionScan(true);
+            session.StartRecognition();
+            return session;
+        }
+
+        [TestMethod]
+        public void HoverShowsTranslationWithoutVoiceOrChoiceLog()
+        {
+            var session = StartSession();
+            int rows = session.ActivityLog.Count;
+            Assert.IsTrue(session.SetDialogueHoverPreview("First"));
+            Assert.IsFalse(session.SetDialogueHoverPreview("First"));
+            Assert.IsTrue(session.DialogueChoiceEcho.Visible);
+            Assert.IsTrue(session.DialogueChoiceEcho.FollowsVoicePrimary);
+            Assert.AreEqual(20, session.DialogueChoiceEcho.Display.X);
+            Assert.AreEqual("◆ First", session.DialogueChoiceEcho.Content);
+
+            session.SetDialogueOptionDisplay(new OverlayRect(51, 20, 240, 30));
+            Assert.IsTrue(session.SetDialogueHoverPreview("◆ Second"));
+            _now = _now.AddSeconds(5);
+            session.Tick();
+            Assert.IsFalse(session.DialogueChoiceEcho.FollowsVoicePrimary);
+            Assert.AreEqual(51, session.DialogueChoiceEcho.Display.X);
+            Assert.AreEqual("◆ Second", session.DialogueChoiceEcho.Content);
+            Assert.IsTrue(session.SetDialogueHoverPreview(null));
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            Assert.IsFalse(session.VoicePlaybackActive);
+            Assert.AreEqual(rows, session.ActivityLog.Count);
+        }
+
+        [TestMethod]
+        public void ConfirmationSupersedesHoverAndSurvivesPointerExitForThreeSeconds()
+        {
+            var session = StartSession();
+            int rows = session.ActivityLog.Count;
+            session.SetDialogueHoverPreview("First");
+            Assert.IsTrue(session.ConfirmDialogueButton("Second", requestVoice: true));
+            Assert.AreEqual(rows + 1, session.ActivityLog.Count);
+            Assert.AreEqual("◆ Second", session.ActivityLog[rows].OcrText);
+            var request = session.TakeVoicePlayRequest();
+            Assert.IsNotNull(request);
+            Assert.IsTrue(request.ExtraPath);
+            Assert.AreEqual("◆ Second", request.Content);
+
+            session.SetDialogueHoverPreview("Next");
+            Assert.AreEqual("◆ Second", session.DialogueChoiceEcho.Content);
+            session.CancelDialogueButton();
+            _now = _now.AddMilliseconds(LiveOverlaySession.DialogueChoiceEchoDurationMs - 1);
+            session.Tick();
+            Assert.IsTrue(session.DialogueChoiceEcho.Visible);
+            _now = _now.AddMilliseconds(1);
+            session.Tick();
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+        }
+
+        [TestMethod]
+        public void FastClickCanReplaceBusyHoverWithoutTakingItsSlot()
+        {
+            var session = StartSession();
+            session.QueueDialogueButtonOcr();
+            int? stale = session.BusyOcrGeneration;
+            Assert.AreEqual(LiveOverlaySession.DialogueOptionsOcrSlot, session.BusyOcrSlot);
+            int rows = session.ActivityLog.Count;
+            session.CancelDialogueButton();
+            session.QueueDialogueButtonOcr();
+            session.QueueDialogueButtonOcr();
+            Assert.AreEqual(stale, session.BusyOcrGeneration);
+            Assert.IsFalse(session.IsOcrWorkCurrent(session.BusyOcrSlot, stale));
+            Assert.AreEqual(1, session.OcrQueue.Count);
+
+            _now = _now.AddSeconds(1);
+            session.CompleteOcr(false, ocrText: "Old");
+            Assert.AreEqual(rows, session.ActivityLog.Count);
+            Assert.AreEqual(LiveOverlaySession.DialogueOptionsOcrSlot, session.BusyOcrSlot);
+            Assert.AreNotEqual(stale, session.BusyOcrGeneration);
+            session.CompleteOcr(false, ocrText: "New");
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            Assert.IsTrue(session.ConfirmDialogueButton("New translation", requestVoice: true));
+            Assert.AreEqual("◆ New translation", session.TakeVoicePlayRequest().Content);
+        }
+
+        [TestMethod]
+        public void ClickQueuesVoiceBehindActiveSubtitleAndMarksEachPlaybackSeparately()
+        {
+            var session = StartSession();
+            int primary = session.ActivityLog.Count;
+            session.Beat(PairFrameSample.ChangedAndStable());
+            session.CompleteOcr(false, content: "Subtitle", ocrText: "Subtitle");
+            Assert.IsFalse(session.TakeVoicePlayRequest().ExtraPath);
+            int choice = session.ActivityLog.Count;
+            Assert.IsTrue(session.ConfirmDialogueButton("Choice", requestVoice: true));
+            Assert.IsTrue(session.TakeVoicePlayRequest().ExtraPath);
+
+            session.NoteVoicePlaybackStarted(extraPath: false);
+            Assert.IsTrue(session.ActivityLog[primary].Jobs.Contains(OperatorJob.Voice));
+            Assert.IsFalse(session.ActivityLog[choice].Jobs.Contains(OperatorJob.Voice));
+            session.NoteVoicePlaybackStarted(extraPath: true);
+            Assert.IsTrue(session.ActivityLog[choice].Jobs.Contains(OperatorJob.Voice));
+            Assert.IsTrue(session.VoicePlaybackActive);
+        }
+
+        [TestMethod]
+        public void NewSubtitleCancelsPendingChoiceVoiceLogWithoutHidingItsTranslation()
+        {
+            var session = StartSession();
+            int choice = session.ActivityLog.Count;
+            Assert.IsTrue(session.ConfirmDialogueButton("Choice", requestVoice: true));
+            Assert.IsTrue(session.TakeVoicePlayRequest().ExtraPath);
+            int subtitle = session.ActivityLog.Count;
+            session.Beat(PairFrameSample.ChangedAndStable());
+            session.CompleteOcr(false, content: "New line", ocrText: "New line");
+            Assert.IsFalse(session.TakeVoicePlayRequest().ExtraPath);
+            session.NoteVoicePlaybackStarted(extraPath: true);
+            session.NoteVoicePlaybackStarted(extraPath: false);
+            Assert.IsFalse(session.ActivityLog[choice].Jobs.Contains(OperatorJob.Voice));
+            Assert.IsTrue(session.ActivityLog[subtitle].Jobs.Contains(OperatorJob.Voice));
+            Assert.AreEqual("◆ Choice", session.DialogueChoiceEcho.Content);
+        }
+
+        [TestMethod]
+        public void SilentChoiceDoesNotEndActiveVoiceOrConsumeExistingRequest()
+        {
+            var session = StartSession();
+            session.Beat(PairFrameSample.ChangedAndStable());
+            session.CompleteOcr(false, content: "Subtitle");
+            int token = session.VoicePlaybackToken;
+            Assert.IsFalse(session.ConfirmDialogueButton("Early click", requestVoice: true));
+            Assert.AreEqual("Subtitle", session.TakeVoicePlayRequest().Content);
+            Assert.IsFalse(session.ConfirmDialogueButton("Muted or unmatched", requestVoice: false));
+            Assert.AreEqual("◆ Muted or unmatched", session.DialogueChoiceEcho.Content);
+            Assert.IsTrue(session.VoicePlaybackActive);
+            Assert.AreEqual(token, session.VoicePlaybackToken);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+        }
+
+        [TestMethod]
+        public void CancellingQueuedHoverPreservesOrdinarySubtitleWork()
+        {
+            var session = StartSession();
+            session.Beat(PairFrameSample.ChangedAndStable());
+            session.QueueDialogueButtonOcr();
+            Assert.AreEqual(1, session.OcrQueue.Count);
+            session.CancelDialogueButton();
+            Assert.AreEqual(0, session.OcrQueue.Count);
+            Assert.AreEqual(0, session.BusyOcrSlot);
+            session.CompleteOcr(false, content: "Subtitle");
+            Assert.AreEqual("Subtitle", session.PairBodies[0].Content);
+        }
+
+        [TestMethod]
+        public void HoverClearsOnCloseHidePauseDisableCaptureLossAndGameChange()
+        {
+            var session = StartSession();
+            session.SetDialogueHoverPreview("A");
+            session.Beat(ExtraPathSample.DialogueOptionsEnded());
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            session.SetDialogueHoverPreview("B");
+            session.HideSubtitles();
+            session.ShowSubtitles();
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            session.SetDialogueHoverPreview("C");
+            session.StopRecognition();
+            AssertInactive(session);
+            session.StartRecognition();
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            session.SetDialogueHoverPreview("D");
+            session.SetDialogueOptionScan(false);
+            AssertInactive(session);
+            session.SetDialogueOptionScan(true);
+            session.SetDialogueHoverPreview("E");
+            session.ClearCapture(0);
+            AssertInactive(session);
+            session.SetCapture(0, new OverlayRect(10, 80, 200, 30));
+            session.SetDialogueHoverPreview("F");
+            session.ApplyGame("StarRail");
+            session.SetCapture(0, new OverlayRect(10, 80, 200, 30));
+            session.SetDisplay(0, new OverlayRect(20, 40, 250, 35));
+            AssertInactive(session);
+        }
+
+        private static void AssertInactive(LiveOverlaySession session)
+        {
+            int rows = session.ActivityLog.Count;
+            session.QueueDialogueButtonOcr();
+            Assert.IsFalse(session.SetDialogueHoverPreview("Late result"));
+            Assert.IsFalse(session.ConfirmDialogueButton("Late result", requestVoice: true));
+            Assert.IsNull(session.BusyOcrSlot);
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            Assert.AreEqual(rows, session.ActivityLog.Count);
+        }
+
+        private sealed class IntervalStore : IOcrIntervalStore
+        {
+            public int Read(int defaultValue) => defaultValue;
+            public void Write(int milliseconds) { }
+        }
+    }
+}

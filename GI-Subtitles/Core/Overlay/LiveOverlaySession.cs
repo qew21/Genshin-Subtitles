@@ -56,10 +56,13 @@ namespace GI_Subtitles.Core.Overlay
         private DateTime? _darkScreenLastAppliedAt;
         private bool _darkScreenActive;
         private bool _dialogueOptionsActive;
+        private bool _dialoguePointerQueued;
         private PairRecognitionResult _lastDarkScreenResult;
         private PairRecognitionResult _lastDialogueOptionsResult;
         private string _echoContent = string.Empty;
         private int _echoRecognitionOrder;
+        private string _dialogueHoverContent = string.Empty;
+        private int _dialogueHoverOrder;
         private DateTime _lastOcrTime = DateTime.MinValue;
         private int? _busyPairIndex;
         private int _recognitionSequence;
@@ -231,16 +234,18 @@ namespace GI_Subtitles.Core.Overlay
             get
             {
                 OverlayRect display = ResolveEchoDisplay();
+                bool confirmed = !string.IsNullOrEmpty(_echoContent);
+                string content = confirmed ? _echoContent : _dialogueHoverContent;
                 bool visible = RecognitionRunning
                     && SubtitlesVisible
                     && display.IsValid
-                    && !string.IsNullOrEmpty(_echoContent);
+                    && !string.IsNullOrEmpty(content);
                 return new ExtraPathBody(
                     display,
                     string.Empty,
-                    _echoContent,
+                    content,
                     visible,
-                    _echoRecognitionOrder,
+                    confirmed ? _echoRecognitionOrder : _dialogueHoverOrder,
                     followsVoicePrimary: !_dialogueOptionDisplay.IsValid);
             }
         }
@@ -502,6 +507,7 @@ namespace GI_Subtitles.Core.Overlay
             EnsurePairSlot(pairIndex);
             OverlayRect nextCapture = capture ?? OverlayRect.Invalid;
             _pairs[pairIndex] = new RegionPair(_pairs[pairIndex].Id, nextCapture, _pairs[pairIndex].Display);
+            if (!HasValidCapture) CancelDialogueButton();
             RegionAdjustTrace.CaptureSet(OverlayAdjustTarget.Pair, _pairs[pairIndex].Id, nextCapture);
             PersistPairs();
             if (ArmedPairId == _pairs[pairIndex].Id)
@@ -641,6 +647,7 @@ namespace GI_Subtitles.Core.Overlay
             bool wasPrimary = VoicePrimaryId == id;
             bool wasArmed = ArmedPairId == id;
             RemovePairAt(index);
+            if (!HasValidCapture) CancelDialogueButton();
             if (wasPrimary)
             {
                 VoicePrimaryId = _pairs.Count == 0 ? 0 : _pairs[0].Id;
@@ -736,8 +743,7 @@ namespace GI_Subtitles.Core.Overlay
                     CancelRegionAdjust();
                 }
 
-                ClearDialogueOptionsRecognition();
-                RemoveQueuedSlot(DialogueOptionsOcrSlot);
+                CancelDialogueButton();
             }
 
             PersistExtraPathScans();
@@ -815,6 +821,7 @@ namespace GI_Subtitles.Core.Overlay
             }
 
             _pairs[pairIndex] = new RegionPair(_pairs[pairIndex].Id, OverlayRect.Invalid, _pairs[pairIndex].Display);
+            if (!HasValidCapture) CancelDialogueButton();
             PersistPairs();
         }
 
@@ -1727,8 +1734,7 @@ namespace GI_Subtitles.Core.Overlay
 
             if (extra.DialogueOptionsClosed && IsAppliedGenshin)
             {
-                ClearDialogueOptionsRecognition();
-                RemoveQueuedSlot(DialogueOptionsOcrSlot);
+                CancelDialogueButton();
             }
 
             if (!HasValidCapture)
@@ -1762,31 +1768,63 @@ namespace GI_Subtitles.Core.Overlay
             }
         }
 
-        private void ShowDialogueChoiceEcho(string content)
+        private bool CanProcessDialogueButton => RecognitionRunning && AllowsDialogueOptionScan && HasValidCapture;
+
+        internal void QueueDialogueButtonOcr()
+        {
+            if (!CanProcessDialogueButton) return;
+            ApplyExtraPathSample(ExtraPathSample.DialogueOptionsReady());
+            _dialoguePointerQueued = _ocrQueue.Contains(DialogueOptionsOcrSlot);
+            TryStartNextOcr();
+        }
+
+        // The caller consumes a voice request only if this confirmation created it.
+        internal bool ConfirmDialogueButton(string content, bool requestVoice)
+        {
+            return CanProcessDialogueButton && !string.IsNullOrWhiteSpace(content) &&
+                ShowDialogueChoiceEcho(content, requestVoice, queueAfterCurrent: true);
+        }
+
+        internal void CancelDialogueButton()
         {
             ClearDialogueOptionsRecognition();
             RemoveQueuedSlot(DialogueOptionsOcrSlot);
-            string trimmed = content ?? string.Empty;
-            string echo = string.Empty;
-            if (!string.IsNullOrEmpty(trimmed))
-            {
-                echo = trimmed.StartsWith(DialogueChoiceEchoPrefix, StringComparison.Ordinal)
-                    ? trimmed
-                    : DialogueChoiceEchoPrefix + trimmed;
-                WriteDialogueChoiceRow(echo);
-            }
+        }
 
-            if (!HasValidCapture || !ResolveEchoDisplay().IsValid || string.IsNullOrEmpty(trimmed))
+        // Hover only changes the overlay. A confirmed choice keeps its full display time.
+        public bool SetDialogueHoverPreview(string content)
+        {
+            string preview = !string.IsNullOrWhiteSpace(content) && CanProcessDialogueButton &&
+                SubtitlesVisible && ResolveEchoDisplay().IsValid ? FormatDialogueChoice(content) : string.Empty;
+            if (preview == _dialogueHoverContent) return false;
+            _dialogueHoverContent = preview;
+            _dialogueHoverOrder = preview.Length == 0 ? 0 : ++_recognitionSequence;
+            return true;
+        }
+
+        private static string FormatDialogueChoice(string content)
+        {
+            string trimmed = content?.Trim() ?? string.Empty;
+            return trimmed.Length == 0 || trimmed.StartsWith(DialogueChoiceEchoPrefix, StringComparison.Ordinal)
+                ? trimmed : DialogueChoiceEchoPrefix + trimmed;
+        }
+
+        private bool ShowDialogueChoiceEcho(string content, bool requestVoice = true, bool queueAfterCurrent = false)
+        {
+            CancelDialogueButton();
+            string echo = FormatDialogueChoice(content);
+            if (echo.Length > 0) WriteDialogueChoiceRow(echo);
+            if (!HasValidCapture || !ResolveEchoDisplay().IsValid || echo.Length == 0)
             {
                 ClearEcho();
-                return;
+                return false;
             }
 
             _echoContent = echo;
             _recognitionSequence++;
             _echoRecognitionOrder = _recognitionSequence;
             _echoExpiresAt = _utcNow().AddMilliseconds(DialogueChoiceEchoDurationMs);
-            EmitExtraPathVoice(string.Empty, _echoContent);
+            return requestVoice && EmitExtraPathVoice(string.Empty, _echoContent, queueAfterCurrent);
         }
 
         private void ApplyDarkScreenResult(
@@ -1922,8 +1960,10 @@ namespace GI_Subtitles.Core.Overlay
 
         private void ClearDialogueOptionsRecognition()
         {
+            SetDialogueHoverPreview(null);
             _dialogueOptionsGeneration++;
             _dialogueOptionsActive = false;
+            _dialoguePointerQueued = false;
             _lastDialogueOptionsResult = null;
         }
 
@@ -1942,17 +1982,20 @@ namespace GI_Subtitles.Core.Overlay
             }
         }
 
-        private void EmitExtraPathVoice(string header, string content)
+        private bool EmitExtraPathVoice(string header, string content, bool queueAfterCurrent = false)
         {
-            if (VoicePlaybackActive || string.IsNullOrEmpty(content))
+            // The audio player can queue a confirmed click behind already playing
+            // speech. Do not consume or replace a request that hasn't reached it yet.
+            if ((VoicePlaybackActive && !queueAfterCurrent) || _pendingVoicePlay != null || string.IsNullOrEmpty(content))
             {
-                return;
+                return false;
             }
 
             VoicePlaybackToken++;
             VoicePlaybackActive = true;
             _pendingVoicePlay = new VoicePlayRequest(0, header, content, VoicePlaybackToken, extraPath: true);
-            RememberVoiceLogRow();
+            RememberVoiceLogRow(extraPath: true);
+            return true;
         }
 
         private void ReleaseBusySlot()
@@ -1994,7 +2037,10 @@ namespace GI_Subtitles.Core.Overlay
 
         private int EnqueueOcrAt(int insertAt, int slot)
         {
-            if (_busyPairIndex == slot)
+            // A cancelled hover still owns the worker until completion. Keep a newer
+            // button queued so a fast click on another row isn't lost during that wait.
+            if (_busyPairIndex == slot &&
+                (slot != DialogueOptionsOcrSlot || _busyOcrGeneration == _dialogueOptionsGeneration))
             {
                 return insertAt;
             }
@@ -2051,7 +2097,11 @@ namespace GI_Subtitles.Core.Overlay
                 return;
             }
 
-            if (!TryBeginOcr())
+            // Explicit button interactions already have their own dwell and
+            // retry timers. Do not make a click wait for another subtitle beat.
+            if (_dialoguePointerQueued && _ocrQueue[0] == DialogueOptionsOcrSlot)
+                _dialoguePointerQueued = false;
+            else if (!TryBeginOcr())
             {
                 return;
             }

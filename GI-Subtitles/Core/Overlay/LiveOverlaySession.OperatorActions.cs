@@ -27,6 +27,7 @@ namespace GI_Subtitles.Core.Overlay
         private readonly List<ActivityLogRow> _activityLog = new List<ActivityLogRow>();
         private DateTime? _hintExpiresAt;
         private int _pendingVoiceLogIndex = -1;
+        private int _pendingExtraVoiceLogIndex = -1;
 
         public event EventHandler HintChanged;
 
@@ -71,6 +72,7 @@ namespace GI_Subtitles.Core.Overlay
             }
             _darkScreenGeneration++;
             _dialogueOptionsGeneration++;
+            SetDialogueHoverPreview(null);
             if (clearDisplay)
             {
                 ClearDarkScreen();
@@ -100,6 +102,7 @@ namespace GI_Subtitles.Core.Overlay
         {
             Tick();
             SubtitlesVisible = false;
+            SetDialogueHoverPreview(null);
             WriteOperatorAction(OperatorJob.HideSubtitles, null, HintResourceSubtitlesHidden);
         }
 
@@ -167,9 +170,17 @@ namespace GI_Subtitles.Core.Overlay
 
         public void NoteVoicePlaybackStarted()
         {
-            if (_pendingVoiceLogIndex >= 0 && _pendingVoiceLogIndex < _activityLog.Count)
+            NoteVoicePlaybackStarted(extraPath: _pendingVoiceLogIndex < 0);
+        }
+
+        internal void NoteVoicePlaybackStarted(bool extraPath)
+        {
+            int index = extraPath ? _pendingExtraVoiceLogIndex : _pendingVoiceLogIndex;
+            if (extraPath) _pendingExtraVoiceLogIndex = -1;
+            else _pendingVoiceLogIndex = -1;
+            if (index >= 0 && index < _activityLog.Count)
             {
-                ActivityLogRow row = _activityLog[_pendingVoiceLogIndex];
+                ActivityLogRow row = _activityLog[index];
                 if (row.IncludeVoiceJob())
                 {
                     ActivityLogChanged?.Invoke(
@@ -177,8 +188,6 @@ namespace GI_Subtitles.Core.Overlay
                         new ActivityLogChangedEventArgs(null, row, removedCount: 0));
                 }
             }
-
-            _pendingVoiceLogIndex = -1;
         }
 
         public void NoteLanguagePackLoadStarted(string language)
@@ -450,17 +459,8 @@ namespace GI_Subtitles.Core.Overlay
             if (removedCount > 0)
             {
                 _activityLog.RemoveRange(0, removedCount);
-                if (_pendingVoiceLogIndex >= 0)
-                {
-                    if (_pendingVoiceLogIndex < removedCount)
-                    {
-                        _pendingVoiceLogIndex = -1;
-                    }
-                    else
-                    {
-                        _pendingVoiceLogIndex -= removedCount;
-                    }
-                }
+                _pendingVoiceLogIndex = Math.Max(-1, _pendingVoiceLogIndex - removedCount);
+                _pendingExtraVoiceLogIndex = Math.Max(-1, _pendingExtraVoiceLogIndex - removedCount);
             }
 
             ActivityLogChanged?.Invoke(
@@ -468,14 +468,23 @@ namespace GI_Subtitles.Core.Overlay
                 new ActivityLogChangedEventArgs(row, null, removedCount));
         }
 
-        private void RememberVoiceLogRow()
+        private void RememberVoiceLogRow(bool extraPath = false)
         {
+            if (extraPath)
+            {
+                _pendingExtraVoiceLogIndex = _activityLog.Count - 1;
+                return;
+            }
+
+            // A new primary line supersedes any extra speech that has not started.
+            _pendingExtraVoiceLogIndex = -1;
             _pendingVoiceLogIndex = _activityLog.Count - 1;
         }
 
         private void ClearPendingVoiceLog()
         {
             _pendingVoiceLogIndex = -1;
+            _pendingExtraVoiceLogIndex = -1;
         }
 
         private void ClearHint()
