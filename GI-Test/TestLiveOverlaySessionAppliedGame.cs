@@ -39,6 +39,52 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void ZenlessChoicesRequireOptIn_ThenPersistAndRemainIsolatedAcrossGameSwitches()
+        {
+            var settings = new MemoryConfigMap();
+            var store = CreateGenshinStore(settings);
+            var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), store);
+            session.StartRecognition();
+            session.ApplyGame("Zenless");
+            session.SetCapture(0, new OverlayRect(10, 20, 80, 20));
+            session.SetDisplay(0, new OverlayRect(10, 50, 80, 20));
+            session.SetVoicePrimary(session.Pairs[0].Id);
+            Assert.IsFalse(session.AllowsDialogueOptionScan);
+            session.Beat(ExtraPathSample.DialogueOptionsReady().WithDialogueChoice("未开启"));
+            Assert.IsNull(session.BusyOcrSlot);
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+
+            session.SetDialogueOptionScan(true);
+            session.SetDialogueOptionDisplay(new OverlayRect(80, 140, 120, 30));
+            Assert.IsTrue(session.AllowsDialogueOptionScan);
+            Assert.IsFalse(session.AllowsGenshinLocalVoice);
+            session.QueueDialogueButtonOcr();
+            Assert.AreEqual(LiveOverlaySession.DialogueOptionsOcrSlot, session.BusyOcrSlot);
+            session.CompleteOcr(false, ocrText: "选择");
+            Assert.IsTrue(session.SetDialogueHoverPreview("译文"));
+            Assert.IsTrue(session.DialogueChoiceEcho.Visible);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            Assert.IsTrue(session.ConfirmDialogueButton("译文", true));
+            Assert.IsTrue(session.TakeVoicePlayRequest().ExtraPath);
+            session.ApplyGame("Genshin");
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            Assert.IsTrue(session.AllowsDialogueOptionScan);
+            Assert.AreEqual(200, session.DialogueOptionDisplay.X);
+            session.ApplyGame("StarRail");
+            Assert.IsFalse(session.AllowsDialogueOptionScan);
+            session.ApplyGame("Zenless");
+            Assert.IsTrue(session.AllowsDialogueOptionScan);
+            Assert.AreEqual(80, session.DialogueOptionDisplay.X);
+            Assert.IsTrue(session.TryToggleDialogueOptionDisplayAdjust());
+            session.SetDialogueOptionScan(false);
+            Assert.AreEqual(OverlayAdjustTarget.None, session.ArmedTarget);
+            Assert.IsFalse(session.AllowsDialogueOptionScan);
+            Assert.IsFalse(new ConfigRegionPairStore(settings, "Zenless").ReadDialogueOptionScan());
+            Assert.IsTrue(new ConfigRegionPairStore(settings, "Genshin").ReadDialogueOptionScan());
+        }
+
+        [TestMethod]
         public void ApplyBackToGenshin_RestoresRegionPairsVoicePrimaryAndExtraPaths()
         {
             DateTime now = new DateTime(2026, 9, 7, 13, 0, 0, DateTimeKind.Utc);

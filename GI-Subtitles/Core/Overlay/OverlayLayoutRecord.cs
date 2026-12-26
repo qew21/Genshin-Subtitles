@@ -18,6 +18,10 @@ namespace GI_Subtitles.Core.Overlay
 
         public bool RecognizeDialogueOptions { get; set; }
 
+        // Before per-game opt-in, a layout could inherit the global Genshin
+        // setting even though the switch was hidden for that game.
+        public bool DialogueOptionScanConfigured { get; set; }
+
         public bool LegacyRegion2ReviewPending { get; set; }
 
         public int LegacyRegion2ReviewPairId { get; set; }

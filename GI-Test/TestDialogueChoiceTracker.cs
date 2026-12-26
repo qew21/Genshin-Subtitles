@@ -223,6 +223,36 @@ namespace GI_Test
         }
 
         [TestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public void MostRecentPreClickLayoutSupersedesCachedMenuWhenAnalysisFinishesLate(bool replaced)
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(Frame(), 100, First);
+                var old = tracker.Current(First, 270);
+                old.Translation = "Old";
+                tracker.Press(First, 320);
+                tracker.Release(First, 340);
+                var newer = Frame(replaced);
+                if (replaced)
+                {
+                    Cv2.Rectangle(newer, new Rect(1225, 474, 375, 52), Scalar.All(50), -1);
+                    Cv2.PutText(newer, "Another menu", new Point(1230, 510),
+                        HersheyFonts.HersheySimplex, 0.9, Scalar.White, 2);
+                }
+                tracker.Observe(newer, 310, Away, DialogueButtonLocator.Detect(newer));
+                var latest = tracker.Current(Away, 350);
+                Assert.AreNotSame(old, latest);
+                Assert.AreEqual(replaced, latest != null);
+                tracker.Observe(Frame(false), 380, Away);
+                tracker.Observe(Frame(false), 490, Away);
+                Assert.AreEqual(replaced, tracker.Confirmed);
+                Assert.AreSame(latest, tracker.Current(Away, 500));
+            }
+        }
+
+        [TestMethod]
         public void DeferredInputUsesFrameAtClickTimeAndNeverResurrectsClosedList()
         {
             using (var tracker = new DialogueChoiceTracker())
@@ -286,8 +316,11 @@ namespace GI_Test
         public void NegativeMonitorOriginAndWindowCoordinatesMapToAnalysisPixels()
         {
             var client = new System.Drawing.Rectangle(-4100, -100, 3840, 2160);
-            Assert.AreEqual(Second, MainWindow.DialogueFramePoint(client, new System.Drawing.Point(-1000, 1080)));
-            Assert.AreEqual(new Point(-1, -1), MainWindow.DialogueFramePoint(client, new System.Drawing.Point(0, 0)));
+            var area = new DialogueChoiceArea(client);
+            var pairs = new GI_Subtitles.Core.Overlay.RegionPair[0];
+            var local = area.Pointer(new System.Drawing.Point(-1000, 1080), pairs);
+            Assert.AreEqual(Second, area.ToClient(new Rect(local.X, local.Y, 1, 1)).Location);
+            Assert.AreEqual(new Point(-1, -1), area.Pointer(new System.Drawing.Point(0, 0), pairs));
         }
 
         [TestMethod]

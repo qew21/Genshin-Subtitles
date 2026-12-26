@@ -437,6 +437,7 @@ namespace GI_Test
             };
             var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), store);
             session.SetDialogueOptionDisplay(pin);
+            session.SetDialogueOptionScan(true);
             session.StartRecognition();
             session.Beat(ExtraPathSample.DialogueChoice("同意"));
 
@@ -645,7 +646,7 @@ namespace GI_Test
 
             return new LiveOverlaySession(
                 new MemoryOcrIntervalStore(),
-                new MemoryRegionPairStore { StoredPairs = records },
+                new MemoryRegionPairStore { StoredPairs = records, DialogueOptionScan = true },
                 utcNow);
         }
 

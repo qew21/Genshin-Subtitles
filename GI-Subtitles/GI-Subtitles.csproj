@@ -210,6 +210,9 @@
     <Compile Include="Services\Audio\LocalVoiceFileResolver.cs" />
     <Compile Include="Services\OCR\DialogueOptionDetector.cs" />
     <Compile Include="Services\OCR\DialogueButtonLocator.cs" />
+    <Compile Include="Services\OCR\DialogueChoiceArea.cs" />
+    <Compile Include="Services\OCR\PlainChoiceLocator.cs" />
+    <Compile Include="Services\OCR\DialogueChoicePatterns.cs" />
     <Compile Include="Services\OCR\DialogueChoiceTracker.cs" />
     <Compile Include="Services\OCR\DialogueOptionSnapshot.cs" />
     <Compile Include="Services\OCR\DarkScreenSubtitleDetector.cs" />

@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -28,7 +27,9 @@ namespace GI_Subtitles.Views
         private readonly DialoguePointerInput _choiceInput = new DialoguePointerInput();
         private readonly DialogueChoiceTracker _choices = new DialogueChoiceTracker();
         private GameWindowInfo _choiceWindow;
+        private DialogueChoiceArea _choiceArea;
         private OptimizedMatcher _choiceMatcher;
+        private string _choiceGame;
         private IntPtr _lastForeground;
         private int _nextWindowLookup, _choiceEpoch, _lastChoiceCapture, _nextInputRetry;
         private bool _choiceCaptureBusy, _captureImmediately;
@@ -41,7 +42,8 @@ namespace GI_Subtitles.Views
         private static extern bool GetCursorPos(out ScreenPoint point);
 
         private bool DialogueEnabled => !_recognitionClosing && _overlaySession.RecognitionRunning &&
-            _overlaySession.AllowsDialogueOptionScan && _overlaySession.HasValidCapture;
+            _overlaySession.AllowsDialogueOptionScan && _overlaySession.HasValidCapture &&
+            data?.engine != null && data.IsLiveMatchDataReady;
 
         private void UpdateDialoguePointerTimer()
         {
@@ -64,6 +66,8 @@ namespace GI_Subtitles.Views
             _choiceInput.Stop();
             _choiceWindow = null;
             _choiceMatcher = null;
+            _choiceGame = null;
+            _choices.Patterns = null;
             _lastForeground = IntPtr.Zero;
             _choices.Dispose();
             _requestedChoice = null;
@@ -72,29 +76,36 @@ namespace GI_Subtitles.Views
             if (!_recognitionClosing && IsLoaded) ApplyDialogueChoiceEchoOverlay();
         }
 
+        internal void ForgetDialogueLearning(string game)
+        {
+            DialogueChoicePatterns.Forget(new AppConfigMap(), game);
+        }
+
         private bool DialogueInForeground =>
             DialogueEnabled && _overlaySession.IsClickThrough && notify?.isContextMenuOpen != true &&
+            _choiceGame == _overlaySession.AppliedGame && _choiceMatcher == data.Matcher &&
             _choiceWindow != null && GameWindowLocator.IsForegroundGameWindow(_choiceWindow.Handle);
 
         // Bind to the actual foreground game, even for legacy desktop capture.
         // Never collect pointer events while another application has focus.
         private bool BindChoiceWindow(int now)
         {
+            string game = _overlaySession.AppliedGame;
             IntPtr foreground = GetForegroundWindow();
             if (!_overlaySession.IsClickThrough || notify?.isContextMenuOpen == true ||
-                foreground == IntPtr.Zero || (RequiredCaptureWindow("Genshin") is IntPtr required && required != foreground))
+                foreground == IntPtr.Zero || (RequiredCaptureWindow(game) is IntPtr required && required != foreground))
             {
                 if (_choiceWindow != null) ResetDialogueOptions();
                 return false;
             }
-            if (_choiceWindow != null && (foreground != _choiceWindow.Handle || _choiceMatcher != data?.Matcher))
+            if (_choiceWindow != null && (_choiceGame != game || foreground != _choiceWindow.Handle || _choiceMatcher != data?.Matcher))
                 ResetDialogueOptions();
             GameWindowInfo window;
             if (_lastForeground != foreground || unchecked(now - _nextWindowLookup) >= 0)
             {
                 _lastForeground = foreground;
                 _nextWindowLookup = unchecked(now + 1500);
-                if (!GameWindowLocator.TryFind("Genshin", out window, true, foreground))
+                if (!GameWindowLocator.TryFind(game, out window, true, foreground))
                 {
                     if (_choiceWindow != null) ResetDialogueOptions();
                     _choiceScanState = "game-not-foreground";
@@ -109,23 +120,22 @@ namespace GI_Subtitles.Views
             }
             if (_choiceWindow != null && _choiceWindow.ClientBounds != window.ClientBounds)
                 ResetDialogueOptions();
+            if (_choiceWindow == null)
+            {
+                _choiceGame = game;
+                _choiceArea = new DialogueChoiceArea(window.ClientBounds);
+                _choices.Patterns = new DialogueChoicePatterns(new AppConfigMap(), game, _choiceArea);
+            }
             if (_choiceWindow == null || (!_choiceInput.IsActive && unchecked(now - _nextInputRetry) >= 0))
             {
                 _captureImmediately = true;
                 if (!_choiceInput.Start(new WindowInteropHelper(this).Handle))
                     _nextInputRetry = unchecked(now + 15000);
-                Logger.Log.Debug($"[DialogueOptions] client={window.ClientBounds} mouse={_choiceInput.IsActive}");
+                Logger.Log.Debug($"[DialogueOptions] game={game} client={window.ClientBounds} mouse={_choiceInput.IsActive}");
             }
             _choiceWindow = window;
             _choiceMatcher = data?.Matcher;
             return true;
-        }
-
-        internal static Pixel DialogueFramePoint(Rectangle bounds, ScreenPoint position)
-        {
-            if (!bounds.Contains(position)) return new Pixel(-1, -1);
-            double scale = Math.Min(1, DialogueOptionAnalysisMaxSide / (double)Math.Max(bounds.Width, bounds.Height));
-            return new Pixel((int)((position.X - bounds.X) * scale), (int)((position.Y - bounds.Y) * scale));
         }
 
         private void ReadDialogueInput(int msg, IntPtr lParam)
@@ -134,9 +144,9 @@ namespace GI_Subtitles.Views
             {
                 if (!_choiceInput.TryRead(msg, lParam, out var position, out bool down, out bool up, out int time) ||
                     !DialogueInForeground || unchecked(Environment.TickCount - time) > DialogueChoiceTracker.FrameLifetimeMs) return;
-                var bounds = _choiceWindow.ClientBounds;
-                Pixel pointer = DialogueFramePoint(bounds, position);
-                if (down && bounds.Contains(position) && position.X - bounds.Left >= bounds.Width * 0.4)
+                var area = _choiceArea;
+                Pixel pointer = area.Pointer(position, _overlaySession.Pairs);
+                if (down && _choices.Press(pointer, time))
                 {
                     _captureImmediately = true;
                     // Schedule an immediate capture on the WPF dispatcher, without
@@ -145,9 +155,8 @@ namespace GI_Subtitles.Views
                     Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
                     {
                         if (epoch == _choiceEpoch && _captureImmediately && !_choiceCaptureBusy && DialogueInForeground)
-                            CaptureDialoguePointer(bounds);
+                            CaptureDialoguePointer(area);
                     }));
-                    _choices.Press(pointer, time);
                 }
                 if (up) _choices.Release(pointer, time);
             }
@@ -174,42 +183,61 @@ namespace GI_Subtitles.Views
                 if (!BindChoiceWindow(now)) return;
                 if (!GetCursorPos(out var position))
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-                var bounds = _choiceWindow.ClientBounds;
-                Pixel pointer = DialogueFramePoint(bounds, position);
+                var area = _choiceArea;
+                Pixel pointer = area.Pointer(position, _overlaySession.Pairs);
                 UpdateDialogueChoice(pointer, now);
 
                 // Pre-click history must remain available even when the main OCR engine
                 // is busy. Never queue captures behind an outstanding capture.
-                int interval = _choices.TrackingClick ? 80 :
-                    bounds.Contains(position) && position.X - bounds.X >= bounds.Width * 0.4 ? 120 : 300;
+                bool familiar = pointer.X >= 0 && _choices.Patterns.Contains(
+                    new OpenCvSharp.Size(area.Client.Width, area.Client.Height),
+                    new Pixel(position.X - area.Client.Left, position.Y - area.Client.Top));
+                int interval = _choices.CaptureInterval(pointer, familiar);
                 if (_choiceCaptureBusy || (!_captureImmediately && unchecked(now - _lastChoiceCapture) < interval)) return;
-                CaptureDialoguePointer(bounds);
+                CaptureDialoguePointer(area);
             }
             catch (Exception ex) { DialogueFailure(ex); }
         }
 
-        private async void CaptureDialoguePointer(Rectangle bounds)
+        private async void CaptureDialoguePointer(DialogueChoiceArea area)
         {
             _captureImmediately = false;
             _lastChoiceCapture = Environment.TickCount;
             _choiceCaptureBusy = true;
             int epoch = _choiceEpoch;
+            var handle = _choiceWindow.Handle;
+            string game = _choiceGame;
             Mat frame = null;
             try
             {
                 int captured = 0;
+                DialogueButtonLocator.Layout layout = null;
                 frame = await Task.Run(() =>
                 {
+                    if (!GameWindowLocator.IsForegroundGameWindow(handle)) return null;
                     captured = Environment.TickCount;
-                    return CaptureChoiceFrame(bounds);
+                    // Resolve one layout per frame off the UI thread. A fast
+                    // click can land anywhere in either cached game frame.
+                    using var bitmap = CaptureRectangleScaled(area.Capture, area.MaxSide, game, handle);
+                    var pixels = bitmap.ToMat();
+                    try
+                    {
+                        layout = area.Detect(pixels);
+                        return pixels;
+                    }
+                    catch
+                    {
+                        pixels.Dispose();
+                        throw;
+                    }
                 });
-                if (epoch != _choiceEpoch || !DialogueInForeground || bounds != _choiceWindow.ClientBounds) return;
+                if (frame == null || epoch != _choiceEpoch || !DialogueInForeground || area.Client != _choiceWindow.ClientBounds) return;
                 if (!GetCursorPos(out var position))
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-                var pointer = DialogueFramePoint(bounds, position);
+                var pointer = area.Pointer(position, _overlaySession.Pairs);
                 var owned = frame;
                 frame = null;
-                _choices.Observe(owned, captured, pointer);
+                _choices.Observe(owned, captured, pointer, layout);
                 UpdateDialogueChoice(pointer, Environment.TickCount);
             }
             catch (Exception ex)
@@ -221,26 +249,6 @@ namespace GI_Subtitles.Views
                 frame?.Dispose();
                 _choiceCaptureBusy = false;
             }
-        }
-
-        private Mat CaptureChoiceFrame(Rectangle bounds)
-        {
-            int left = bounds.Width * 2 / 5;
-            var region = new Rectangle(bounds.Left + left, bounds.Top, bounds.Width - left, bounds.Height);
-            double scale = Math.Min(1, DialogueOptionAnalysisMaxSide / (double)Math.Max(bounds.Width, bounds.Height));
-            int maxSide = (int)Math.Round(Math.Max(region.Width, region.Height) * scale);
-            using var bitmap = CaptureRectangleScaled(region, maxSide);
-            using var right = bitmap.ToMat();
-            // Keep client coordinates intact. No pixels outside the right-hand strip are captured.
-            int width = (int)Math.Round(bounds.Width * scale);
-            var frame = new Mat(right.Height, width, right.Type(), Scalar.Black);
-            try
-            {
-                using var destination = new Mat(frame, new Rect(width - right.Width, 0, right.Width, right.Height));
-                right.CopyTo(destination);
-                return frame;
-            }
-            catch { frame.Dispose(); throw; }
         }
 
         private void UpdateDialogueChoice(Pixel pointer, int now)
@@ -255,13 +263,23 @@ namespace GI_Subtitles.Views
                 _overlaySession.CancelDialogueButton();
                 ApplyDialogueChoiceEchoOverlay();
             }
+            if (_choices.Confirmed && target?.Readable == true)
+            {
+                _choices.LearnConfirmed();
+                if (target.Translation == null)
+                {
+                    _choices.Dispose();
+                    if (_overlaySession.SetDialogueHoverPreview(null)) ApplyDialogueChoiceEchoOverlay();
+                    return;
+                }
+            }
             if (_choices.Confirmed && target?.Translation != null)
             {
                 string content = target.Translation;
                 string key = target.VoiceKey;
                 bool voice = _choices.CanPlayConfirmedVoice &&
                     !string.IsNullOrWhiteSpace(key) && Config.Get("PlayVoice", false);
-                Logger.Log.Debug($"[DialogueOptions] confirmed {target.Button} voice={voice}");
+                Logger.Log.Debug($"[DialogueOptions] game={_choiceGame} confirmed voice={voice}");
                 _choices.Dispose();
                 if (_overlaySession.ConfirmDialogueButton(content, voice))
                     MaybePlayPairVoice(key, content, string.Empty, confirmedChoice: true);
@@ -270,7 +288,7 @@ namespace GI_Subtitles.Views
             }
 
             if (_overlaySession.SetDialogueHoverPreview(target?.Translation)) ApplyDialogueChoiceEchoOverlay();
-            if (target == null || target.Translation != null || _requestedChoice != null ||
+            if (target == null || target.Translation != null || target.Readable || _requestedChoice != null ||
                 data?.engine == null || data.Matcher == null) return;
             if (target.Attempts > 0 && unchecked(now - target.RetryAt) < 0) return;
             _requestedChoice = target;
@@ -320,6 +338,7 @@ namespace GI_Subtitles.Views
         {
             int epoch = _choiceEpoch;
             int? generation = _overlaySession.BusyOcrGeneration;
+            string game = _choiceGame;
             var engine = data.engine;
             var matcher = data.Matcher;
             long id = Interlocked.Increment(ref _ocrDiagnosticSequence);
@@ -329,23 +348,27 @@ namespace GI_Subtitles.Views
             _isOcrRunning = true;
             try
             {
-                using var image = target.Image.Clone();
+                using var image = target.CopyForOcr();
                 var result = await Task.Run(() =>
                 {
-                    string line = ReadButtonLines(engine.DetectTextFromMat(image));
+                    var ocr = engine.DetectTextFromMat(image);
+                    string line = ReadButtonLines(ocr);
+                    bool readable = ocr.TextBlocks.Where(b => b.Score >= 0.85f && b.Text != null)
+                        .Sum(b => b.Text.Count(char.IsLetterOrDigit)) >= 3;
                     string translation = matcher.FindClosestMatch(line, out string key);
-                    return (line, translation, key);
+                    return (line, translation, key, readable);
                 });
                 current = epoch == _choiceEpoch && _requestedChoice == target && DialogueInForeground &&
                     matcher == data.Matcher && _overlaySession.IsOcrWorkCurrent(LiveOverlaySession.DialogueOptionsOcrSlot, generation);
                 if (!current) return;
                 text = result.line;
+                target.Readable = result.readable;
                 if (!string.IsNullOrWhiteSpace(result.translation))
                 {
                     target.Translation = result.translation.Trim();
                     target.VoiceKey = result.key;
                 }
-                Logger.Log.Debug($"[DialogueOptions] button={target.Button} text={text} matched={target.Translation != null}");
+                Logger.Log.Debug($"[DialogueOptions] game={game} characters={text.Length} matched={target.Translation != null}");
             }
             catch (Exception ex) { Logger.Log.Warn($"[DialogueOptions] OCR or translation failed: {ex}"); }
             finally
@@ -356,7 +379,7 @@ namespace GI_Subtitles.Views
                 if (_requestedChoice == target)
                 {
                     _requestedChoice = null;
-                    if (target.Translation == null)
+                    if (target.Translation == null && !target.Readable)
                     {
                         target.Attempts++;
                         target.RetryAt = unchecked(Environment.TickCount + (400 << Math.Min(3, target.Attempts - 1)));
@@ -369,7 +392,7 @@ namespace GI_Subtitles.Views
                         original: target.VoiceKey, matchMiss: matchMiss);
                 _pipelineDiagnostics.Record(new PipelineDiagnosticRecord
                 {
-                    Kind = "ocr-options", Id = id, Game = "Genshin", Epoch = _recognitionEpoch, Source = "dialogue-options",
+                    Kind = "ocr-options", Id = id, Game = game, Epoch = _recognitionEpoch, Source = "dialogue-options",
                     TotalMs = timer.Elapsed.TotalMilliseconds, TextLength = text?.Length ?? 0,
                     Outcome = !current ? "discarded-or-failed" : miss ? "no-options" : matchMiss ? "match-miss" : "options-recognized"
                 });

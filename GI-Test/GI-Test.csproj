@@ -167,6 +167,10 @@
     <Compile Include="TestDarkScreenSubtitleDetector.cs" />
     <Compile Include="TestDialogueHoverPreview.cs" />
     <Compile Include="TestDialogueButtonLocator.cs" />
+    <Compile Include="TestDialogueChoiceArea.cs" />
+    <Compile Include="TestDialogueGroupLayout.cs" />
+    <Compile Include="TestPlainChoiceLocator.cs" />
+    <Compile Include="TestDialogueChoicePatterns.cs" />
     <Compile Include="TestDialogueChoiceTracker.cs" />
     <Compile Include="TestDialoguePointerInput.cs" />
     <Compile Include="TestLiveOverlaySessionOcrInterval.cs" />

@@ -16,11 +16,14 @@ namespace GI_Subtitles.Services.OCR
         private const int ConfirmWithinMs = 1200;
         private readonly List<Target> _cache = new List<Target>();
         private Mat _frame, _previous;
+        private DialogueButtonLocator.Layout _layout, _previousLayout;
         private int _frameTime, _previousTime, _entered, _downTime, _missing;
         private int? _upTime, _lastSubtitleTime;
         private Point _down, _up;
         private Target _hover, _pressed;
         private bool _waitingForFrame, _hoverMissed;
+        private bool _recorded;
+        internal DialogueChoicePatterns Patterns { get; set; }
         internal bool Confirmed { get; private set; }
         // Compare the original mouse event time, even if WM_INPUT or OCR was delayed.
         // A late confirmation may still display its translation, but cannot enqueue speech.
@@ -30,23 +33,46 @@ namespace GI_Subtitles.Services.OCR
         internal bool TrackingClick => _pressed != null || _waitingForFrame;
         internal bool OverButton => _hover != null;
 
+        internal int CaptureInterval(Point pointer, bool familiar)
+        {
+            // Keep the pre-click frame fresh even when the user comes in from
+            // outside the menu. Confirm an accepted click after pointer exit.
+            if (TrackingClick) return 80;
+            if (pointer.X < 0 || pointer.Y < 0) return 320;
+            return OverButton || familiar ? 120 : 200;
+        }
+
         internal sealed class Target : IDisposable
         {
-            internal readonly Rect Button, Text;
+            internal readonly DialogueButtonLocator.Row Row;
+            internal Rect Button => Row.Body;
+            internal Rect Text => Row.Text;
+            internal readonly Size FrameSize;
             internal readonly Mat Image;
             private readonly Mat _ink;
             private readonly int _inkCount;
             internal string Translation, VoiceKey;
+            internal bool Readable;
             internal int Attempts, RetryAt;
 
-            internal Target(Mat frame, Rect button, Rect text)
+            internal Target(Mat frame, DialogueButtonLocator.Row row)
             {
-                Button = button;
-                Text = text;
-                using var crop = new Mat(frame, text);
+                FrameSize = frame.Size();
+                Row = row;
+                using var crop = new Mat(frame, Text);
                 Image = crop.Clone();
                 _ink = Ink(Image);
                 _inkCount = Cv2.CountNonZero(_ink);
+            }
+
+            internal Mat CopyForOcr()
+            {
+                // Small text from a downscaled game frame can fall below the
+                // detector's working size. Keep tracking in frame coordinates.
+                const int minHeight = 48;
+                if (Image.Height >= minHeight) return Image.Clone();
+                int scale = Math.Min(3, (minHeight + Image.Height - 1) / Image.Height);
+                return Image.Resize(new Size(), scale, scale, InterpolationFlags.Cubic);
             }
 
             // Compare text strokes, not the scene visible through the translucent button.
@@ -101,22 +127,26 @@ namespace GI_Subtitles.Services.OCR
             }
         }
 
-        private Target Locate(Mat frame, Point pointer)
+        private Target Locate(Mat frame, Point pointer, bool pressed = false)
         {
-            if (frame == null || pointer.X < frame.Width * 2 / 5 || pointer.X >= frame.Width ||
-                pointer.Y < 0 || pointer.Y >= frame.Height ||
-                !DialogueButtonLocator.TryLocate(frame, pointer, out Rect button, out Rect text))
+            if (frame == null || pointer.X < 0 || pointer.X >= frame.Width ||
+                pointer.Y < 0 || pointer.Y >= frame.Height)
                 return null;
+            var layout = ReferenceEquals(frame, _frame) ? _layout : _previousLayout;
+            var row = layout?.HitTest(pointer);
+            if (row == null || (!pressed && !row.Paired && !row.Standalone &&
+                Patterns?.Matches(frame.Size(), row.Body, row.Text) != true)) return null;
             for (int i = _cache.Count - 1; i >= 0; i--)
             {
                 Target entry = _cache[i];
-                if (!entry.Button.Contains(pointer) || Math.Abs(entry.Button.Y - button.Y) > 4 ||
+                if (entry.Button != row.Body || entry.Text != row.Text || entry.Row.Badge != row.Badge ||
+                    entry.Row.Paired != row.Paired ||
                     !entry.SameText(frame, 0.84)) continue;
                 _cache.RemoveAt(i);
                 _cache.Add(entry);
                 return entry;
             }
-            var target = new Target(frame, button, text);
+            var target = new Target(frame, row);
             _cache.Add(target);
             if (_cache.Count > 8)
             {
@@ -131,21 +161,35 @@ namespace GI_Subtitles.Services.OCR
         {
             // Never confirm from the hover grace period alone. The event's frame must
             // still contain the text, or independently identify a button at the click.
-            if (frame != null && _hover != null && _hover.Button.Contains(_down) &&
-                _hover.SameText(frame, 0.84, allowShift: true)) return _hover;
-            return Locate(frame, _down);
+            return frame != null && _hover != null && _hover.Row.Contains(_down) &&
+                _hover.SameText(frame, 0.84, allowShift: true) ? _hover : Locate(frame, _down, pressed: true);
+        }
+
+        internal void LearnConfirmed()
+        {
+            // A language pack may lack the option. In that case require both
+            // confident OCR and a neighbouring choice in the pre-click frame.
+            if (Patterns == null || !Confirmed || _recorded || _pressed == null || !_pressed.Readable ||
+                (_pressed.Translation == null && !_pressed.Row.Paired)) return;
+            _recorded = true;
+            Patterns.Record(_pressed.FrameSize, _pressed.Button, _pressed.Text);
         }
 
         // Takes ownership. Only successful captures may count towards confirmation.
-        internal void Observe(Mat frame, int captured, Point pointer)
+        internal void Observe(Mat frame, int captured, Point pointer, DialogueButtonLocator.Layout layout = null)
         {
             _previous?.Dispose();
             _previous = _frame;
+            _previousLayout = _layout;
             _previousTime = _frameTime;
             _frame = frame;
+            _layout = layout ?? DialogueButtonLocator.Detect(frame);
             _frameTime = captured;
             if (Confirmed) return;
-            if (_waitingForFrame)
+            // A newer pre-click capture may finish layout analysis after the
+            // input event. It supersedes the cached frame, even for a closed menu.
+            if (_waitingForFrame || (_pressed != null && unchecked(captured - _downTime) <= 0 &&
+                unchecked(captured - _previousTime) > 0))
             {
                 // A capture may already have started when the input message arrived.
                 int age = unchecked(captured - _downTime);
@@ -153,7 +197,7 @@ namespace GI_Subtitles.Services.OCR
                 bool tooLate = age > 100 || (_upTime.HasValue && unchecked(captured - _upTime.Value) > 0);
                 if (!tooLate) _pressed = LocatePressedButton(frame);
                 _waitingForFrame = !tooLate && _pressed == null;
-                if (_pressed != null && _upTime.HasValue && !_pressed.Button.Contains(_up))
+                if (_pressed != null && _upTime.HasValue && !_pressed.Row.Contains(_up))
                     CancelClick();
             }
             if (_pressed != null)
@@ -172,7 +216,7 @@ namespace GI_Subtitles.Services.OCR
             }
             // Keep the live target (and any OCR in flight) while its text remains.
             // The button outline and icon can disappear under hover effects.
-            if (_hover != null && _hover.Button.Contains(pointer))
+            if (_hover != null && _hover.Row.Contains(pointer))
             {
                 if (_hover.SameText(frame, 0.68, allowShift: true))
                 {
@@ -196,9 +240,11 @@ namespace GI_Subtitles.Services.OCR
             _entered = now;
         }
 
-        internal void Press(Point pointer, int timestamp)
+        // A rejected press must not schedule an extra capture or enter the
+        // waiting state. Pending confirmations from earlier clicks still run.
+        internal bool Press(Point pointer, int timestamp)
         {
-            if (Confirmed) return;
+            if (pointer.X < 0 || pointer.Y < 0 || Confirmed) return false;
             CancelClick();
             _down = pointer;
             _downTime = timestamp;
@@ -208,12 +254,14 @@ namespace GI_Subtitles.Services.OCR
             if (age >= 0 && age <= FrameLifetimeMs)
                 _pressed = LocatePressedButton(latest ? _frame : _previous);
             _waitingForFrame = _pressed == null;
+            return true;
         }
 
         internal void Release(Point pointer, int timestamp)
         {
             if (Confirmed || !TrackingClick || _upTime.HasValue) return;
-            if (unchecked(timestamp - _downTime) < 0 || (_pressed != null && !_pressed.Button.Contains(pointer)))
+            if (pointer.X < 0 || pointer.Y < 0 || unchecked(timestamp - _downTime) < 0 ||
+                (_pressed != null && !_pressed.Row.Contains(pointer)))
             {
                 CancelClick();
                 return;
@@ -225,6 +273,7 @@ namespace GI_Subtitles.Services.OCR
         private void CancelClick()
         {
             _pressed = null;
+            _recorded = false;
             _waitingForFrame = false;
             _upTime = null;
             _missing = 0;
@@ -236,7 +285,7 @@ namespace GI_Subtitles.Services.OCR
             if (!Confirmed && TrackingClick && (unchecked(now - (_upTime ?? _downTime)) >
                 (_upTime.HasValue ? ConfirmWithinMs : 3000)))
                 CancelClick();
-            if (_hover != null && (!_hover.Button.Contains(pointer) ||
+            if (_hover != null && (!_hover.Row.Contains(pointer) ||
                 unchecked(now - _frameTime) > (_hover.Translation != null ? PreviewLifetimeMs : FrameLifetimeMs)))
                 Hover(null, now);
             if (TrackingClick) return _pressed;
@@ -252,6 +301,7 @@ namespace GI_Subtitles.Services.OCR
             _frame?.Dispose();
             _previous?.Dispose();
             _frame = _previous = null;
+            _layout = _previousLayout = null;
             foreach (Target entry in _cache) entry.Dispose();
             _cache.Clear();
         }

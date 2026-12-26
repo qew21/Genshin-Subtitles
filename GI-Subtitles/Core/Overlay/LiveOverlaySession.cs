@@ -216,7 +216,7 @@ namespace GI_Subtitles.Core.Overlay
 
         public bool AllowsDialogueOptionScan
         {
-            get { return IsAppliedGenshin && _dialogueOptionScanOn; }
+            get { return _dialogueOptionScanOn; }
         }
 
         public bool AllowsGenshinLocalVoice
@@ -691,7 +691,7 @@ namespace GI_Subtitles.Core.Overlay
                 OverlayAdjustTarget.DarkScreenDisplay,
                 0,
                 _darkScreenDisplay);
-            PersistExtraPathDisplays();
+            _pairStore?.WriteDarkScreenDisplay(_darkScreenDisplay);
             RefreshArmedExtraPath(OverlayAdjustTarget.DarkScreenDisplay, _darkScreenDisplay);
         }
 
@@ -707,7 +707,7 @@ namespace GI_Subtitles.Core.Overlay
                 OverlayAdjustTarget.DialogueOptionDisplay,
                 0,
                 _dialogueOptionDisplay);
-            PersistExtraPathDisplays();
+            _pairStore?.WriteDialogueOptionDisplay(_dialogueOptionDisplay);
             RefreshArmedExtraPath(OverlayAdjustTarget.DialogueOptionDisplay, _dialogueOptionDisplay);
         }
 
@@ -730,7 +730,7 @@ namespace GI_Subtitles.Core.Overlay
                 RemoveQueuedSlot(DarkScreenOcrSlot);
             }
 
-            PersistExtraPathScans();
+            _pairStore?.WriteDarkScreenScan(enabled);
         }
 
         public void SetDialogueOptionScan(bool enabled)
@@ -744,9 +744,10 @@ namespace GI_Subtitles.Core.Overlay
                 }
 
                 CancelDialogueButton();
+                ClearEcho();
             }
 
-            PersistExtraPathScans();
+            _pairStore?.WriteDialogueOptionScan(enabled);
         }
 
         public void ApplyGame(string game)
@@ -758,8 +759,8 @@ namespace GI_Subtitles.Core.Overlay
             }
 
             PersistPairs();
-            PersistExtraPathDisplays();
-            PersistExtraPathScans();
+            // Extra paths are saved by their own setters. Switching games
+            // must never count as an explicit dialogue opt-in.
             _appliedGame = normalized;
             SetDialogueLanguages(null, null, null);
             if (_pairStore != null)
@@ -1254,6 +1255,7 @@ namespace GI_Subtitles.Core.Overlay
             {
                 _nextPairId = 1;
                 VoicePrimaryId = 0;
+                LoadExtraPathDisplays();
                 return;
             }
 
@@ -1373,28 +1375,6 @@ namespace GI_Subtitles.Core.Overlay
             _dialogueOptionDisplay = dialogueOption ?? OverlayRect.Invalid;
             _darkScreenScanOn = _pairStore.ReadDarkScreenScan();
             _dialogueOptionScanOn = _pairStore.ReadDialogueOptionScan();
-        }
-
-        private void PersistExtraPathDisplays()
-        {
-            if (_pairStore == null)
-            {
-                return;
-            }
-
-            _pairStore.WriteDarkScreenDisplay(_darkScreenDisplay);
-            _pairStore.WriteDialogueOptionDisplay(_dialogueOptionDisplay);
-        }
-
-        private void PersistExtraPathScans()
-        {
-            if (_pairStore == null)
-            {
-                return;
-            }
-
-            _pairStore.WriteDarkScreenScan(_darkScreenScanOn);
-            _pairStore.WriteDialogueOptionScan(_dialogueOptionScanOn);
         }
 
         private OverlayRect ResolveDarkScreenDisplay()
@@ -1727,12 +1707,12 @@ namespace GI_Subtitles.Core.Overlay
                 return;
             }
 
-            if (extra.DialogueChoiceSelected && IsAppliedGenshin)
+            if (extra.DialogueChoiceSelected && AllowsDialogueOptionScan)
             {
                 ShowDialogueChoiceEcho(extra.DialogueChoiceContent);
             }
 
-            if (extra.DialogueOptionsClosed && IsAppliedGenshin)
+            if (extra.DialogueOptionsClosed)
             {
                 CancelDialogueButton();
             }
@@ -1761,7 +1741,7 @@ namespace GI_Subtitles.Core.Overlay
                 }
             }
 
-            if (extra.DialogueOptionsNeedOcr && IsAppliedGenshin)
+            if (extra.DialogueOptionsNeedOcr && AllowsDialogueOptionScan)
             {
                 _dialogueOptionsActive = true;
                 insertAt = EnqueueOcrAt(insertAt, DialogueOptionsOcrSlot);

@@ -1352,6 +1352,7 @@ namespace GI_Subtitles.Views
                     bool unavailable = !IsLanguageSelectableForGame(newValue, InputLanguage) ||
                         selectedOutputNames.Any(name => !IsLanguageSelectableForGame(newValue, OutputLanguages[name]));
                     Game = newValue;
+                    RefreshDialogueOptionAvailability();
                     LoadGameConfig(Game);
                     RefreshLanguageOptionsForGame(Game, selectedOutputNames);
 
@@ -1934,7 +1935,10 @@ namespace GI_Subtitles.Views
             Config.Set("Input", InputLanguage);
             Config.Set("Output", OutputLanguage);
             Config.Set("Output2", OutputLanguage2 ?? "");
+            string previousGame = _overlaySession.AppliedGame;
             _overlaySession.ApplyGame(Game);
+            if (previousGame != _overlaySession.AppliedGame)
+                _mainWindow?.ResetDialogueOptions();
             RefreshAppliedLayoutUi();
 
             DisplayLocalFileDates();
@@ -3290,18 +3294,33 @@ namespace GI_Subtitles.Views
 
         private void RecognizeDialogueOptionsCheckBox_Checked(object sender, RoutedEventArgs e)
         {
-            if (!_uiLangInitialized || _syncingLayoutUi)
+            if (!_uiLangInitialized || _syncingLayoutUi || Game != _overlaySession.AppliedGame)
             {
                 return;
             }
 
-            _overlaySession.SetDialogueOptionScan(RecognizeDialogueOptionsCheckBox.IsChecked == true);
-            if (RecognizeDialogueOptionsCheckBox.IsChecked != true) _mainWindow?.ResetDialogueOptions();
+            bool enabled = RecognizeDialogueOptionsCheckBox.IsChecked == true;
+            _overlaySession.SetDialogueOptionScan(enabled);
+            if (!enabled)
+            {
+                _mainWindow?.ResetDialogueOptions();
+                _mainWindow?.ForgetDialogueLearning(_overlaySession.AppliedGame);
+            }
             RefreshExtraPathDisplayRows();
+        }
+
+        private void RefreshDialogueOptionAvailability()
+        {
+            // The selector is pending until Apply. Do not toggle or erase learning
+            // for the outgoing game while the user is configuring another one.
+            bool applied = Game == _overlaySession.AppliedGame;
+            DialogueOptionScanPanel.IsEnabled = applied;
+            DialogueOptionPendingGameHint.Visibility = applied ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void RefreshAppliedLayoutUi()
         {
+            RefreshDialogueOptionAvailability();
             _syncingLayoutUi = true;
             try
             {
@@ -3377,19 +3396,7 @@ namespace GI_Subtitles.Views
                 _overlaySession.DarkScreenDisplay.IsValid,
                 _overlaySession.ArmedTarget == OverlayAdjustTarget.DarkScreenDisplay);
 
-            bool genshin = _overlaySession.IsAppliedGenshin;
-            if (!genshin && _overlaySession.ArmedTarget == OverlayAdjustTarget.DialogueOptionDisplay)
-            {
-                _overlaySession.CancelRegionAdjust();
-            }
-
-            if (DialogueOptionScanPanel != null)
-            {
-                DialogueOptionScanPanel.Visibility = genshin ? Visibility.Visible : Visibility.Collapsed;
-            }
-
-            bool dialogueScanOn = genshin
-                && RecognizeDialogueOptionsCheckBox != null
+            bool dialogueScanOn = RecognizeDialogueOptionsCheckBox != null
                 && RecognizeDialogueOptionsCheckBox.IsChecked == true;
             if (DialogueOptionDisplayRow != null)
             {

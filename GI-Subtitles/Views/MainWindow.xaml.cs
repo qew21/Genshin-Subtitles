@@ -178,7 +178,6 @@ namespace GI_Subtitles.Views
         private readonly bool _performanceDiagnostics = Config.Get("PerformanceDiagnostics", false);
         private bool _debugSamplingOverlayEnabled = Config.Get("DebugSamplingOverlayEnabled", true);
         private const int DarkScreenAnalysisMaxSide = 960;
-        private const int DialogueOptionAnalysisMaxSide = 1920;
         private const int PreviewOutlineBoxZIndex = int.MaxValue - 2;
         private const int PreviewOutlineLabelZIndex = int.MaxValue - 1;
 
@@ -5670,17 +5669,22 @@ namespace GI_Subtitles.Views
 
         private Bitmap CaptureRectangleScaled(System.Drawing.Rectangle bounds, int maxSide)
         {
+            string game = _overlaySession.AppliedGame;
+            return CaptureRectangleScaled(bounds, maxSide, game, RequiredCaptureWindow(game));
+        }
+
+        private Bitmap CaptureRectangleScaled(System.Drawing.Rectangle bounds, int maxSide, string game, IntPtr? handle)
+        {
             if (maxSide <= 0) throw new ArgumentOutOfRangeException(nameof(maxSide));
 #if BORDERLESS_CAPTURE_PREVIEW
-            using (Bitmap crop = CaptureRectangle(bounds))
+            using (Bitmap crop = _borderlessCapture.Capture(game, bounds, handle))
             {
                 double scale = Math.Min(1, maxSide / (double)Math.Max(bounds.Width, bounds.Height));
                 return new Bitmap(crop, Math.Max(1, (int)Math.Round(bounds.Width * scale)), Math.Max(1, (int)Math.Round(bounds.Height * scale)));
             }
 #else
-            string game = _overlaySession.AppliedGame;
             return _useLegacyScreenCapture ? CaptureLegacyRectangleScaled(bounds, maxSide) :
-                _dwmCapture.Capture(game, bounds, maxSide, RequiredCaptureWindow(game));
+                _dwmCapture.Capture(game, bounds, maxSide, handle);
 #endif
         }
 
