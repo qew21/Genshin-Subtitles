@@ -453,8 +453,7 @@
                         </Grid.RowDefinitions>
 
                         <!-- Control panel: language & game selection -->
-                        <Border Style="{StaticResource Card}" Padding="16" Margin="0,0,0,18"
-                                IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}">
+                        <Border Style="{StaticResource Card}" Padding="16" Margin="0,0,0,18">
                         <WrapPanel HorizontalAlignment="Center">
                             <!-- UI language control is now moved to tray Language menu, keep hidden here for compatibility -->
                             <TextBlock Text="{DynamicResource UI_Language}" VerticalAlignment="Center" Margin="0,0,6,0"
@@ -543,9 +542,9 @@
                                                  IsReadOnly="True"
                                                  ToolTip="Click to copy URL"/>
                                     </DockPanel>
-                                    <DockPanel Margin="0,4,0,0" LastChildFill="True">
+                                    <DockPanel Margin="0,4,0,0" LastChildFill="True"
+                                               IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}">
                                         <CheckBox x:Name="DownloadOutputCheckBox"
-                                                  IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}"
                                                   Content="{DynamicResource Download_Output_Lang}"
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="OutputLangDownloadUrl" Style="{StaticResource LinkTextBox}" Text="" 
@@ -600,6 +599,7 @@
                                     Content="{DynamicResource Btn_Download_All}" Click="DownloadButton_Click"
                                     ToolTip="{DynamicResource Help_Download_All}"/>
                             <Button x:Name="RestartButton" Style="{StaticResource PrimaryButton}"
+                                    IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}"
                                     Content="{DynamicResource Btn_Restart}" Click="RestartButton_Click"
                                     ToolTip="{DynamicResource Help_Restart}"/>
                             <Button x:Name="VideoButton" Style="{StaticResource PrimaryButton}"
