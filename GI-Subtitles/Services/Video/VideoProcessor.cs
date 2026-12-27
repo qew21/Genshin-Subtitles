@@ -59,6 +59,8 @@ namespace GI_Subtitles.Services.Video
         internal sealed class SampleClock
         {
             private readonly double _fps, _rate;
+            private double _lastPts = -1;
+            private double _estimate = -1;
             private double _previous = -1;
             private double _next;
             private bool _reportedMissingTime;
@@ -71,20 +73,23 @@ namespace GI_Subtitles.Services.Video
 
             public bool Advance(double pts, out double seconds)
             {
-                if (pts >= 0 && pts > _previous && !double.IsInfinity(pts))
-                    seconds = pts;
+                if (pts >= 0 && pts > _lastPts && !double.IsInfinity(pts))
+                    _estimate = _lastPts = pts;
                 else
                 {
                     // Some decoders report a constant zero or repeat the previous
                     // PTS. Continue from the last decoded time, never index / fps.
-                    seconds = _previous < 0 ? 0 : _previous + 1 / _fps;
+                    _estimate = _estimate < 0 ? 0 : _estimate + 1 / _fps;
                     if (!_reportedMissingTime)
                     {
-                        Common.Logger.Log.Warn($"视频帧时间戳缺失或未递增，从 {seconds:F3} 秒起按 {_fps:F3} FPS 估算异常帧。");
+                        Common.Logger.Log.Warn($"视频帧时间戳缺失或未递增，从 {_estimate:F3} 秒起按 {_fps:F3} FPS 估算异常帧。");
                         _reportedMissingTime = true;
                     }
                 }
-                _previous = seconds;
+                // On a high-rate stretch of a VFR video the estimate can be ahead
+                // of the next real PTS. Wait for it to catch up, without extrapolating
+                // more frames from the overshoot or revisiting any sample slot.
+                seconds = _previous = Math.Max(_previous, _estimate);
                 // One frame per absolute time interval, even when the source
                 // switches frame rates or skips several intervals at once.
                 double slot = Math.Floor(seconds * _rate + 1e-7);
@@ -183,8 +188,7 @@ namespace GI_Subtitles.Services.Video
                 if (Samples % 10 == 0) Report(time);
             }
             Flush(duration);
-            cancellation.ThrowIfCancellationRequested();
-            WriteTracks(outputSrtPath, officialPath, entries);
+            WriteTracks(outputSrtPath, officialPath, entries, cancellation);
             Report(duration, null, true);
             Common.Logger.Log.Info($"视频提取完成：{Statistics}，字幕 {entries.Count} 条，耗时 {watch.Elapsed.TotalSeconds:F1}s");
             return entries;
@@ -238,6 +242,7 @@ namespace GI_Subtitles.Services.Video
             private const double CutRatio = 0.42;
             private readonly Mat _gray = new Mat();
             private readonly Mat _mask = new Mat();
+            private readonly Mat _contrast = new Mat();
             private readonly Mat _peakMask = new Mat();
             private readonly Mat _difference = new Mat();
             private readonly Mat _peakRows = new Mat();
@@ -256,18 +261,21 @@ namespace GI_Subtitles.Services.Video
                 Cv2.Threshold(_gray, _mask, 220, 255, ThresholdTypes.Binary);
                 int ink = Cv2.CountNonZero(_mask);
                 int floor = Math.Max(8, roi.Width * roi.Height / 4000);
-                // Use local contrast when white strokes are absent. Mixing in
-                // background edges on ordinary white subtitles causes false cuts.
-                if (ink < floor)
+                if (ink <= roi.Width * roi.Height * 0.25)
                 {
                     int side = Math.Max(9, (roi.Height / 12) | 1);
                     Cv2.Blur(_gray, _difference, new Size(side, side));
                     Cv2.Subtract(_gray, _difference, _difference);
                     Cv2.Threshold(_difference, _difference, 72, 255, ThresholdTypes.Binary);
                     // Reject saturated UI accents (e.g. a gold name above a blank line).
-                    Cv2.InRange(roi, Scalar.All(100), Scalar.All(255), _mask);
-                    Cv2.BitwiseAnd(_difference, _mask, _mask);
-                    ink = Cv2.CountNonZero(_mask);
+                    Cv2.InRange(roi, Scalar.All(100), Scalar.All(255), _contrast);
+                    Cv2.BitwiseAnd(_difference, _contrast, _contrast);
+                    if (ink < floor)
+                    {
+                        _contrast.CopyTo(_mask);
+                        ink = Cv2.CountNonZero(_mask);
+                    }
+                    else ink += AddDimLines(floor);
                 }
                 if (Active)
                 {
@@ -308,6 +316,42 @@ namespace GI_Subtitles.Services.Video
                     roi.CopyTo(_last);
                     _hasAlternative = true;
                 }
+            }
+
+            // A bright speaker or HUD can share the ROI with a dim reply. Only
+            // supplement distinct, text-shaped bands with no white strokes.
+            // Mixing background edges into a white line breaks typewriter growth.
+            private int AddDimLines(int floor)
+            {
+                Cv2.Reduce(_contrast, _peakRows, ReduceDimension.Column, ReduceTypes.Sum, MatType.CV_32S);
+                Cv2.Reduce(_mask, _lostRows, ReduceDimension.Column, ReduceTypes.Sum, MatType.CV_32S);
+                int added = 0, height = 0, total = 0;
+                bool hasWhite = false;
+                for (int y = 0; y <= _contrast.Rows; y++)
+                {
+                    int row = y < _contrast.Rows ? _peakRows.At<int>(y, 0) : 0;
+                    if (row > 0)
+                    {
+                        height++;
+                        total += row / 255;
+                        hasWhite |= _lostRows.At<int>(y, 0) > 0;
+                        continue;
+                    }
+                    if (!hasWhite && height >= 3 && total >= floor)
+                    {
+                        using var candidate = _contrast.RowRange(y - height, y);
+                        int width = Cv2.BoundingRect(candidate).Width;
+                        if (width >= height / 2.0 && total >= width * height * 0.1)
+                        {
+                            using var target = _mask.RowRange(y - height, y);
+                            candidate.CopyTo(target);
+                            added += total;
+                        }
+                    }
+                    height = total = 0;
+                    hasWhite = false;
+                }
+                return added;
             }
 
             private bool ReplyChangedBelowSpeaker(int floor)
@@ -363,6 +407,7 @@ namespace GI_Subtitles.Services.Video
             {
                 _gray.Dispose();
                 _mask.Dispose();
+                _contrast.Dispose();
                 _peakMask.Dispose();
                 _difference.Dispose();
                 _peakRows.Dispose();
@@ -374,8 +419,10 @@ namespace GI_Subtitles.Services.Video
 
         // Stage both tracks before replacing either. Keep the old original until
         // the second replacement succeeds, including when another app holds it open.
-        internal static void WriteTracks(string origin, string official, List<SrtEntry> entries)
+        internal static void WriteTracks(string origin, string official, IReadOnlyCollection<SrtEntry> entries,
+            CancellationToken cancellation = default)
         {
+            cancellation.ThrowIfCancellationRequested();
             if (official != null && string.Equals(Path.GetFullPath(origin), Path.GetFullPath(official),
                 StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("原文和官方字幕不能使用同一文件。");
@@ -401,10 +448,13 @@ namespace GI_Subtitles.Services.Video
             string backup = origin + suffix + ".bak";
             try
             {
-                WriteTrack(first, entries, false);
-                if (second != null) WriteTrack(second, entries, true);
+                WriteTrack(first, entries, false, cancellation);
+                if (second != null) WriteTrack(second, entries, true, cancellation);
 
                 bool existed = File.Exists(origin);
+                // Both writers have flushed and closed. Once the first file is
+                // published, finish the pair or roll back on I/O failure.
+                cancellation.ThrowIfCancellationRequested();
                 if (existed) File.Replace(first, origin, backup);
                 else File.Move(first, origin);
                 try
@@ -444,12 +494,15 @@ namespace GI_Subtitles.Services.Video
             catch (Exception ex) { Common.Logger.Log.Warn($"无法清理字幕临时文件 {path}: {ex.Message}"); }
         }
 
-        private static void WriteTrack(string path, List<SrtEntry> entries, bool official)
+        private static void WriteTrack(string path, IReadOnlyCollection<SrtEntry> entries, bool official,
+            CancellationToken cancellation)
         {
+            cancellation.ThrowIfCancellationRequested();
             using var writer = new StreamWriter(path, false, Encoding.UTF8);
             int index = 1;
             foreach (var entry in entries)
             {
+                cancellation.ThrowIfCancellationRequested();
                 string text = official ? entry.OfficialText : entry.Text;
                 if (string.IsNullOrWhiteSpace(text)) continue;
                 writer.WriteLine(index++);

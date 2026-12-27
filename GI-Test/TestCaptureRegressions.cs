@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Windows.Media.Imaging;
 using GI_Subtitles.Models;
 using GI_Subtitles.Services.OCR;
@@ -123,6 +124,33 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void VariableRateClockReturnsToRealTimeAfterRepeatedTimestamps()
+        {
+            var clock = new VideoProcessor.SampleClock(24, 5);
+            double previous = 0;
+            int samples = 0;
+            for (int frame = 0; frame <= 59 * 60; frame++)
+            {
+                double real = 1 + frame / 60.0;
+                // The average frame interval exceeds two actual frame intervals.
+                double pts = frame == 1 || frame == 3 ? real - 1.0 / 60 : real;
+                if (clock.Advance(pts, out double time)) samples++;
+                Assert.IsTrue(time >= previous);
+                if (frame >= 5) Assert.AreEqual(real, time, 1e-6);
+                previous = time;
+            }
+            Assert.AreEqual(60, previous, 1e-6);
+            Assert.AreEqual(296, samples);
+
+            clock = new VideoProcessor.SampleClock(24, 5);
+            for (int frame = 0; frame < 240; frame++)
+            {
+                clock.Advance(0, out double time);
+                Assert.AreEqual(frame / 24.0, time, 1e-6);
+            }
+        }
+
+        [TestMethod]
         public void CancelDuringOcrLeavesExistingTracksAndRetryExtractsLastFrame()
         {
             string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".avi");
@@ -151,6 +179,53 @@ namespace GI_Test
                 File.Delete(path);
                 File.Delete(first);
                 File.Delete(second);
+            }
+        }
+
+        // Signal the exact end of each track's enumeration, independent of disk
+        // speed and FileSystemWatcher notification timing.
+        private sealed class ObservedEntries : IReadOnlyCollection<SrtEntry>
+        {
+            public Action TrackWritten { get; set; }
+            public int Count => 1;
+            public IEnumerator<SrtEntry> GetEnumerator()
+            {
+                yield return new SrtEntry { Text = "new original", OfficialText = "new official" };
+                TrackWritten();
+            }
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+
+        [TestMethod]
+        [DataRow(1)]
+        [DataRow(2)]
+        public void CancelWhileStagingEitherTrackKeepsPreviousFiles(int cancelAfter)
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))).FullName;
+            string first = Path.Combine(folder, "original.srt"), second = Path.Combine(folder, "official.srt");
+            try
+            {
+                File.WriteAllText(first, "old original");
+                File.WriteAllText(second, "old official");
+                using (var source = new CancellationTokenSource())
+                {
+                    var entries = new ObservedEntries
+                    {
+                        TrackWritten = () =>
+                        {
+                            if (Directory.GetFiles(folder, "*.tmp").Length == cancelAfter) source.Cancel();
+                        }
+                    };
+                    Assert.ThrowsExactly<OperationCanceledException>(() =>
+                        VideoProcessor.WriteTracks(first, second, entries, source.Token));
+                }
+                Assert.AreEqual("old original", File.ReadAllText(first));
+                Assert.AreEqual("old official", File.ReadAllText(second));
+                Assert.AreEqual(2, Directory.GetFiles(folder).Length);
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
             }
         }
 
@@ -191,7 +266,11 @@ namespace GI_Test
         }
 
         [TestMethod]
-        public void DimRepliesUnderTheSameSpeakerReachOcrAsTwoFullFrames()
+        [DataRow(180, 180)]
+        [DataRow(255, 180)]
+        [DataRow(180, 255)]
+        [DataRow(255, 255)]
+        public void DimRepliesUnderTheSameSpeakerReachOcrAsTwoFullFrames(int speaker, int body)
         {
             string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".avi");
             string first = path + ".srt";
@@ -206,9 +285,9 @@ namespace GI_Test
                     {
                         frame.SetTo(Scalar.Black);
                         Cv2.PutText(frame, "Station attendant", new OpenCvSharp.Point(16, 30),
-                            HersheyFonts.HersheySimplex, 0.9, Scalar.All(180), 2);
+                            HersheyFonts.HersheySimplex, 0.9, Scalar.All(speaker), 2);
                         Cv2.PutText(frame, i < 20 ? "Yes" : "No!", new OpenCvSharp.Point(16, 82),
-                            HersheyFonts.HersheySimplex, 1, Scalar.All(180), 2);
+                            HersheyFonts.HersheySimplex, 1, Scalar.All(body), 2);
                         writer.Write(frame);
                     }
                 }
