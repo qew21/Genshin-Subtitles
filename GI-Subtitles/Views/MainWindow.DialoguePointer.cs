@@ -281,13 +281,13 @@ namespace GI_Subtitles.Views
                     !string.IsNullOrWhiteSpace(key) && Config.Get("PlayVoice", false);
                 Logger.Log.Debug($"[DialogueOptions] game={_choiceGame} confirmed voice={voice}");
                 _choices.Dispose();
-                if (_overlaySession.ConfirmDialogueButton(content, voice))
+                if (_overlaySession.ConfirmDialogueButton(content, voice, original: key))
                     MaybePlayPairVoice(key, content, string.Empty, confirmedChoice: true);
                 ApplyPairOverlay();
                 return;
             }
 
-            if (_overlaySession.SetDialogueHoverPreview(target?.Translation)) ApplyDialogueChoiceEchoOverlay();
+            if (_overlaySession.SetDialogueHoverPreview(target?.Translation, target?.VoiceKey)) ApplyDialogueChoiceEchoOverlay();
             if (target == null || target.Translation != null || target.Readable || _requestedChoice != null ||
                 data?.engine == null || data.Matcher == null) return;
             if (target.Attempts > 0 && unchecked(now - target.RetryAt) < 0) return;

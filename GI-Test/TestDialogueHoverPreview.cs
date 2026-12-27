@@ -73,6 +73,81 @@ namespace GI_Test
         }
 
         [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void ConfirmingCachedChoiceUsesItsOwnMatchForHotkeyAndLog(bool requestVoice)
+        {
+            var session = StartSession();
+            session.SetDialogueLanguages("CHS", "EN", "JP");
+            const string first = "Go\n行く";
+            session.QueueDialogueButtonOcr();
+            session.CompleteOcr(false, content: first, ocrText: "走巴", original: "走吧");
+            session.SetDialogueHoverPreview(first, "走吧");
+            session.QueueDialogueButtonOcr();
+            session.CompleteOcr(false, content: "Wait", ocrText: "等等", original: "等等");
+            session.SetDialogueHoverPreview("Wait", "等等");
+            var other = session.ActivityLog.Last();
+            Assert.AreEqual("等等", session.LatestDialogue.Original);
+
+            // Clicking the first button again can bypass both hover dwell and OCR.
+            int rows = session.ActivityLog.Count;
+            Assert.AreEqual(requestVoice, session.ConfirmDialogueButton(first, requestVoice, original: "走吧"));
+            Assert.AreEqual(rows + 1, session.ActivityLog.Count);
+            var confirmed = session.ActivityLog.Last();
+            Assert.AreEqual(ActivityLogScope.DialogueOptions, confirmed.Scope);
+            CollectionAssert.AreEqual(new[] { OperatorJob.Match }, confirmed.Jobs.ToArray());
+            Assert.IsNull(confirmed.OcrText);
+            Assert.AreEqual("走吧", confirmed.Original);
+            Assert.AreEqual(first, confirmed.Translation);
+            Assert.AreSame(confirmed.FavoriteText, session.LatestDialogue);
+            Assert.AreEqual("走吧", session.LatestDialogue.Original);
+            Assert.AreEqual(first, session.LatestDialogue.Translation);
+            Assert.AreEqual("EN + JP", session.LatestDialogue.Target);
+            Assert.AreEqual("等等", other.FavoriteText.Original);
+            Assert.AreEqual("◆ " + first, session.DialogueChoiceEcho.Content);
+            Assert.AreEqual(requestVoice, session.TakeVoicePlayRequest() != null);
+        }
+
+        [TestMethod]
+        public void CachedHoverRefreshesFavoriteWithoutRedrawingIdenticalTranslationsOrLogging()
+        {
+            var session = StartSession();
+            session.SetDialogueLanguages("CHS", "EN", "");
+            int rows = session.ActivityLog.Count;
+            Assert.IsTrue(session.SetDialogueHoverPreview("Yes", "好"));
+            Assert.IsFalse(session.SetDialogueHoverPreview("Yes", "好的"));
+            Assert.AreEqual("好的", session.LatestDialogue.Original);
+            Assert.IsFalse(session.SetDialogueHoverPreview("Yes", "好"));
+            Assert.AreEqual("好", session.LatestDialogue.Original);
+            Assert.AreEqual(rows, session.ActivityLog.Count);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+
+            session.ApplyPairResult(0, false, "New", "", "新台词", "新台词", false, force: true);
+            Assert.IsFalse(session.SetDialogueHoverPreview("Yes", "好"));
+            Assert.AreEqual("新台词", session.LatestDialogue.Original);
+        }
+
+        [TestMethod]
+        public void HoverBehindConfirmationIsAvailableInLogBeforeItBecomesTheActiveFavorite()
+        {
+            var session = StartSession();
+            session.SetDialogueLanguages("CHS", "EN", "");
+            session.ConfirmDialogueButton("Go", requestVoice: false, original: "走吧");
+            session.QueueDialogueButtonOcr();
+            session.CompleteOcr(false, content: "Wait", ocrText: "等等", original: "等等");
+            session.SetDialogueHoverPreview("Wait", "等等");
+            Assert.AreEqual("等等", session.ActivityLog.Last().FavoriteText.Original);
+            Assert.AreEqual("◆ Go", session.DialogueChoiceEcho.Content);
+            Assert.AreEqual("走吧", session.LatestDialogue.Original);
+
+            _now = _now.AddMilliseconds(LiveOverlaySession.DialogueChoiceEchoDurationMs);
+            session.Tick();
+            session.SetDialogueHoverPreview("Wait", "等等");
+            Assert.AreEqual("◆ Wait", session.DialogueChoiceEcho.Content);
+            Assert.AreEqual("等等", session.LatestDialogue.Original);
+        }
+
+        [TestMethod]
         public void FastClickCanReplaceBusyHoverWithoutTakingItsSlot()
         {
             var session = StartSession();

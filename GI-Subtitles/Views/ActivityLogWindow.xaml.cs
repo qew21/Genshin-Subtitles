@@ -32,14 +32,18 @@ namespace GI_Subtitles.Views
         private int _anchorIndex = -1;
         private TextBox _rightClickedCell;
         private Core.Favorites.Dialogue _rightClickedDialogue;
-        private ActivityLogRowFilter _filter = new ActivityLogRowFilter(ReadLogDenoise());
+        private readonly Func<bool> _readLogDenoise;
+        private ActivityLogRowFilter _filter;
 
         private readonly Core.Favorites.FavoriteStore _favorites;
 
         public ActivityLogWindow(LiveOverlaySession session) : this(session, Core.Favorites.FavoriteStore.Default) { }
 
-        internal ActivityLogWindow(LiveOverlaySession session, Core.Favorites.FavoriteStore favorites)
+        internal ActivityLogWindow(LiveOverlaySession session, Core.Favorites.FavoriteStore favorites,
+            Func<bool> readLogDenoise = null)
         {
+            _readLogDenoise = readLogDenoise ?? ReadLogDenoise;
+            _filter = new ActivityLogRowFilter(_readLogDenoise());
             _favorites = favorites;
             if (session == null)
             {
@@ -94,7 +98,7 @@ namespace GI_Subtitles.Views
             // open; a hidden window picks the setting up in its next Rebuild.
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (!IsVisible || ReadLogDenoise() == _filter.HideRepeats)
+                if (!IsVisible || _readLogDenoise() == _filter.HideRepeats)
                 {
                     return;
                 }
@@ -151,7 +155,7 @@ namespace GI_Subtitles.Views
 
         private void Rebuild()
         {
-            _filter = new ActivityLogRowFilter(ReadLogDenoise());
+            _filter = new ActivityLogRowFilter(_readLogDenoise());
             _rows.Clear();
             _rowSources.Clear();
             _anchorIndex = -1;

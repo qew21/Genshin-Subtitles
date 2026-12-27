@@ -228,11 +228,22 @@ namespace GI_Subtitles.Core.Overlay
         private string _targetLanguages;
         internal Favorites.Dialogue LatestDialogue { get; private set; }
 
+        private Favorites.Dialogue CaptureDialogue(string original, string translation, bool updateLatest)
+        {
+            var dialogue = Favorites.Dialogue.Capture(AppliedGame, _sourceLanguage, _targetLanguages,
+                original, translation, LatestDialogue);
+            if (updateLatest && dialogue != null) LatestDialogue = dialogue;
+            return dialogue;
+        }
+
         internal void SetDialogueLanguages(string input, string output, string second)
         {
             string targets = string.IsNullOrWhiteSpace(second) ? output : output + " + " + second;
             if (_sourceLanguage != input || _targetLanguages != targets)
+            {
                 LatestDialogue = null;
+                _matchCache.Clear();
+            }
             _sourceLanguage = input;
             _targetLanguages = targets;
         }
@@ -381,8 +392,11 @@ namespace GI_Subtitles.Core.Overlay
                 isRepeat);
         }
 
-        private void WriteDialogueChoiceRow(string ocrText)
+        private void WriteDialogueChoiceRow(string echo, string original, string translation)
         {
+            // Legacy ExtraPathSample choices only carry the display text. Matched
+            // choices keep the source and translation separate from the display marker.
+            bool matched = !string.IsNullOrWhiteSpace(original);
             AppendActivityLogRow(
                 _utcNow(),
                 new[] { OperatorJob.Match },
@@ -391,9 +405,9 @@ namespace GI_Subtitles.Core.Overlay
                 false,
                 null,
                 null,
-                ocrText,
-                null,
-                null,
+                matched ? null : echo,
+                matched ? original : null,
+                matched ? translation : null,
                 false,
                 false,
                 false);
@@ -449,9 +463,11 @@ namespace GI_Subtitles.Core.Overlay
             // Capture the context at recognition time, before game or language switches.
             if (!detectionMiss && !matchMiss)
             {
-                row.FavoriteText = Favorites.Dialogue.Capture(AppliedGame, _sourceLanguage, _targetLanguages,
-                    original, translation, LatestDialogue);
-                if (row.FavoriteText != null) LatestDialogue = row.FavoriteText;
+                // A newly hovered choice can finish OCR while the previous confirmation
+                // is still shown. Keep it available in the log until its preview takes over.
+                bool hiddenPreview = scope == ActivityLogScope.DialogueOptions &&
+                    row.Job == OperatorJob.Capture && _echoContent.Length != 0;
+                row.FavoriteText = CaptureDialogue(original, translation, updateLatest: !hiddenPreview);
             }
             _activityLog.Add(row);
 

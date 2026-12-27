@@ -62,6 +62,7 @@ namespace GI_Subtitles.Core.Overlay
         private string _echoContent = string.Empty;
         private int _echoRecognitionOrder;
         private string _dialogueHoverContent = string.Empty;
+        private string _dialogueHoverOriginal;
         private int _dialogueHoverOrder;
         private DateTime _lastOcrTime = DateTime.MinValue;
         private int? _busyPairIndex;
@@ -1759,10 +1760,10 @@ namespace GI_Subtitles.Core.Overlay
         }
 
         // The caller consumes a voice request only if this confirmation created it.
-        internal bool ConfirmDialogueButton(string content, bool requestVoice)
+        internal bool ConfirmDialogueButton(string content, bool requestVoice, string original = null)
         {
             return CanProcessDialogueButton && !string.IsNullOrWhiteSpace(content) &&
-                ShowDialogueChoiceEcho(content, requestVoice, queueAfterCurrent: true);
+                ShowDialogueChoiceEcho(content, requestVoice, queueAfterCurrent: true, original: original);
         }
 
         internal void CancelDialogueButton()
@@ -1771,11 +1772,21 @@ namespace GI_Subtitles.Core.Overlay
             RemoveQueuedSlot(DialogueOptionsOcrSlot);
         }
 
-        // Hover only changes the overlay. A confirmed choice keeps its full display time.
-        public bool SetDialogueHoverPreview(string content)
+        // Hover never queues speech or logs a selection. A confirmed choice keeps its full display time.
+        public bool SetDialogueHoverPreview(string content) => SetDialogueHoverPreview(content, null);
+
+        internal bool SetDialogueHoverPreview(string content, string original)
         {
             string preview = !string.IsNullOrWhiteSpace(content) && CanProcessDialogueButton &&
                 SubtitlesVisible && ResolveEchoDisplay().IsValid ? FormatDialogueChoice(content) : string.Empty;
+            // A cached row skips OCR. Refresh the favorite only on a target change, even
+            // when two different source texts share a translation and need no redraw.
+            if (preview.Length == 0 || _echoContent.Length != 0) original = null;
+            if (original != _dialogueHoverOriginal || preview != _dialogueHoverContent)
+            {
+                _dialogueHoverOriginal = original;
+                if (original != null) CaptureDialogue(original, content, updateLatest: true);
+            }
             if (preview == _dialogueHoverContent) return false;
             _dialogueHoverContent = preview;
             _dialogueHoverOrder = preview.Length == 0 ? 0 : ++_recognitionSequence;
@@ -1789,11 +1800,12 @@ namespace GI_Subtitles.Core.Overlay
                 ? trimmed : DialogueChoiceEchoPrefix + trimmed;
         }
 
-        private bool ShowDialogueChoiceEcho(string content, bool requestVoice = true, bool queueAfterCurrent = false)
+        private bool ShowDialogueChoiceEcho(string content, bool requestVoice = true, bool queueAfterCurrent = false,
+            string original = null)
         {
             CancelDialogueButton();
             string echo = FormatDialogueChoice(content);
-            if (echo.Length > 0) WriteDialogueChoiceRow(echo);
+            if (echo.Length > 0) WriteDialogueChoiceRow(echo, original, content);
             if (!HasValidCapture || !ResolveEchoDisplay().IsValid || echo.Length == 0)
             {
                 ClearEcho();
