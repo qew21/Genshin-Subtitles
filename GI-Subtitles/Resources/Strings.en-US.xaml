@@ -31,7 +31,8 @@
 
     <sys:String x:Key="Status_Loading" xmlns:sys="clr-namespace:System;assembly=mscorlib">Loading data...</sys:String>
 
-    <sys:String x:Key="Btn_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">Sync</sys:String>
+    <sys:String x:Key="Btn_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">Check update date</sys:String>
+    <sys:String x:Key="RepositoryDateUnavailable" xmlns:sys="clr-namespace:System;assembly=mscorlib">Update date unavailable. Check the repository URL and network connection.</sys:String>
     <sys:String x:Key="Btn_Download_All" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Data</sys:String>
     <sys:String x:Key="Btn_Download_Input" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Input</sys:String>
     <sys:String x:Key="Btn_Download_Output" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Output</sys:String>
@@ -43,7 +44,7 @@
     <sys:String x:Key="Btn_Save" xmlns:sys="clr-namespace:System;assembly=mscorlib">Save</sys:String>
     <sys:String x:Key="Btn_ResetDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">Default</sys:String>
 
-    <sys:String x:Key="Help_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">Synchronize with the remote repository to obtain the latest language packs and metadata.</sys:String>
+    <sys:String x:Key="Help_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">Check when the selected game’s language repository was last updated without downloading files.</sys:String>
     <sys:String x:Key="Help_Download_All" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download the recognition language, output language, and second output language in one action when enabled.</sys:String>
     <sys:String x:Key="Help_Download_Input" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download the language pack or vocabulary resources for the current 'Recognition Language'.</sys:String>
     <sys:String x:Key="Help_Download_Output" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download the translation/replacement resources for the current 'Output Language'.</sys:String>
@@ -196,6 +197,7 @@
     <sys:String x:Key="Config_RecognizeDarkScreenSubtitles_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">On dark cutscenes, detects the horizontal area containing the original subtitles and shows the translation. Without a fixed display area, the translation follows this detected band. This is separate from region pairs and dialogue-option recognition.</sys:String>
     <sys:String x:Key="Config_RecognizeDialogueOptions" xmlns:sys="clr-namespace:System;assembly=mscorlib">Recognize dialogue choices</sys:String>
     <sys:String x:Key="Config_DialogueOptionsPendingGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">Click Apply to switch games before changing dialogue choice settings.</sys:String>
+    <sys:String x:Key="Config_DialogueOptionsUnsupported" xmlns:sys="clr-namespace:System;assembly=mscorlib">Dialogue choice recognition is unavailable because the foreground window for this game cannot be identified.</sys:String>
     <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">Works only while this game is in the foreground. Hover for a translation or click directly. With voice playback enabled, only confirmed choices are read aloud.&#10;The app learns where choices appear and how they look from confirmed selections. It saves only summary data on this device, without screenshots or mouse trails. Turning this off clears the learned data for this game.</sys:String>
     <sys:String x:Key="ExtraPath_BoxDisplay" xmlns:sys="clr-namespace:System;assembly=mscorlib">Box display region</sys:String>
     <sys:String x:Key="ExtraPath_ClearDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">Reset to default</sys:String>

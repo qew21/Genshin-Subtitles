@@ -241,6 +241,14 @@ namespace GI_Subtitles.Core.Overlay
             return dialogue;
         }
 
+        internal void InvalidateLanguagePack()
+        {
+            // A same-game update leaves the layout and recognition mode in
+            // place, but neither displayed lines nor pending matches are valid.
+            SetDialogueLanguages(null, null, null);
+            InvalidateRecognitionWork(clearDisplay: true);
+        }
+
         internal void SetDialogueLanguages(string input, string output, string second)
         {
             string targets = string.IsNullOrWhiteSpace(second) ? output : output + " + " + second;

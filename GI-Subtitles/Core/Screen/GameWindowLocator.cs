@@ -46,6 +46,9 @@ namespace GI_Subtitles.Core.Screen
     /// </summary>
     public static class GameWindowLocator
     {
+        internal static bool SupportsCaptureIdentity(string game) =>
+            ProcessAliases.ContainsKey(game ?? string.Empty);
+
         internal static bool MatchesCaptureIdentity(string game, string processName, string title) =>
             ProcessAliases.TryGetValue(game ?? string.Empty, out string[] aliases) &&
             ContainsIgnoreCase(aliases, processName) &&

@@ -495,13 +495,15 @@
                                          HorizontalContentAlignment="Stretch"
                                          ItemContainerStyle="{StaticResource OutputSelectorItemStyle}">
                                 </ListBox>
-                                <Button x:Name="OutputConfirmButton"
-                                        Content="Apply"
-                                        Width="70"
-                                        Height="30"
-                                        Margin="8,0,0,0"
-                                        Click="OutputConfirmButton_Click"
-                                        IsEnabled="False"/>
+                                <Border x:Name="OutputApplyHost">
+                                    <Button x:Name="OutputConfirmButton"
+                                            Content="Apply"
+                                            Width="70"
+                                            Height="30"
+                                            Margin="8,0,0,0"
+                                            Click="OutputConfirmButton_Click"
+                                            IsEnabled="False"/>
+                                </Border>
                             </StackPanel>
                         </WrapPanel>
                         </Border>
@@ -591,7 +593,7 @@
 
                         <!-- Action buttons -->
                         <WrapPanel Grid.Row="2" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Button x:Name="SyncButton" Visibility="Collapsed" Style="{StaticResource PrimaryButton}"
+                            <Button x:Name="SyncButton" Style="{StaticResource PrimaryButton}"
                                     Content="{DynamicResource Btn_Sync}" Click="SyncButton_Click"
                                     ToolTip="{DynamicResource Help_Sync}"/>
                             <Button x:Name="DownloadButton" Style="{StaticResource PrimaryButton}"

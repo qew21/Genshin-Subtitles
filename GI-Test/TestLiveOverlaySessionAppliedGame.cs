@@ -169,6 +169,47 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void PackUpdateDropsOldDisplayAndInFlightWorkWithoutChangingLayoutOrStoppingRecognition()
+        {
+            DateTime now = new DateTime(2026, 9, 7, 14, 0, 0, DateTimeKind.Utc);
+            var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), CreateGenshinStore(), () => now);
+            session.StartRecognition();
+            session.SetDialogueLanguages("CHS", "EN", "");
+            session.Beat(ExtraPathSample.DarkScreenCandidate(new OverlayRect(40, 80, 400, 60), true),
+                PairFrameSample.ChangedAndStable());
+            session.CompleteOcr(false, "Cutscene");
+            now = now.AddMilliseconds(400);
+            session.Tick();
+            session.CompleteOcr(false, "Hello", original: "你好");
+            session.RememberMatch("你好", "", "Hello", "你好", "你好");
+            Assert.AreEqual("Cutscene", session.DarkScreenBody.Content);
+            Assert.AreEqual("Hello", session.PairBodies[0].Content);
+            Assert.IsNotNull(session.LatestDialogue);
+
+            now = now.AddMilliseconds(400);
+            session.Beat(PairFrameSample.ChangedAndStable());
+            Assert.AreEqual(0, session.BusyOcrSlot);
+            session.InvalidateLanguagePack();
+            Assert.IsTrue(session.RecognitionRunning);
+            Assert.AreEqual(10, session.Pairs[0].Capture.X);
+            Assert.IsFalse(session.DarkScreenBody.Visible);
+            Assert.IsFalse(session.PairBodies[0].Visible);
+            Assert.IsFalse(session.TryGetCachedMatch("你好", out _));
+            Assert.IsNull(session.LatestDialogue);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+
+            session.SetDialogueLanguages("CHS", "JP", "");
+            session.CompleteOcr(false, "Late result", original: "你好");
+            Assert.IsNull(session.BusyOcrSlot);
+            Assert.IsFalse(session.PairBodies[0].Visible);
+            Assert.IsNull(session.LatestDialogue);
+            session.Beat(PairFrameSample.ChangedAndStable());
+            session.CompleteOcr(false, "こんにちは", original: "你好");
+            Assert.AreEqual("こんにちは", session.PairBodies[0].Content);
+            Assert.AreEqual("JP", session.LatestDialogue.Target);
+        }
+
+        [TestMethod]
         public void ApplyThatDoesNotChangeGame_LeavesOverlayLayoutAndSubtitles()
         {
             DateTime now = new DateTime(2026, 9, 7, 14, 0, 0, DateTimeKind.Utc);

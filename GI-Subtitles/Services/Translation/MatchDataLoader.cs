@@ -67,7 +67,8 @@ namespace GI_Subtitles.Services.Translation
             Dictionary<string, string> content = VoiceContentHelper.CreateVoiceContentDictionary(
                 inputFilePath,
                 outputFilePath,
-                userName);
+                userName,
+                contentJsonPath);
             var matcher = new OptimizedMatcher(content, inputLanguage);
             string newFingerprint = existingFingerprint ??
                 OptimizedMatcherCache.CreateFingerprint(contentJsonPath, inputLanguage);

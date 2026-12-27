@@ -13,6 +13,74 @@ namespace GI_Subtitles.Common
     /// </summary>
     public static class TextMapNormalizer
     {
+        // Check the effective data as well as the file size. Normalization and
+        // merging validate the complete format, but an empty {} or [] is valid
+        // JSON and must never replace a working pack.
+        internal static void RequireText(string path)
+        {
+            if (!TextIds(path).Any())
+                throw new InvalidDataException($"No text records in downloaded language pack: {Path.GetFileName(path)}");
+        }
+
+        // The maps are normally in the same order. Stop on the first shared
+        // non-blank entry instead of deserializing two complete packs.
+        internal static bool HaveCommonText(string first, string second)
+        {
+            using var left = TextIds(first).GetEnumerator();
+            using var right = TextIds(second).GetEnumerator();
+            var leftIds = new HashSet<string>(StringComparer.Ordinal);
+            var rightIds = new HashSet<string>(StringComparer.Ordinal);
+            bool moreLeft, moreRight;
+            do
+            {
+                moreLeft = left.MoveNext();
+                if (moreLeft)
+                {
+                    if (rightIds.Contains(left.Current)) return true;
+                    leftIds.Add(left.Current);
+                }
+                moreRight = right.MoveNext();
+                if (moreRight)
+                {
+                    if (leftIds.Contains(right.Current)) return true;
+                    rightIds.Add(right.Current);
+                }
+            } while (moreLeft || moreRight);
+            return false;
+        }
+
+        private static IEnumerable<string> TextIds(string path)
+        {
+            using var stream = File.OpenText(path);
+            using var reader = new JsonTextReader(stream) { DateParseHandling = DateParseHandling.None };
+            if (reader.Read())
+            {
+                bool array = reader.TokenType == JsonToken.StartArray;
+                if (array || reader.TokenType == JsonToken.StartObject)
+                {
+                    while (reader.Read())
+                    {
+                        if (reader.TokenType == JsonToken.Comment) continue;
+                        if (array && reader.TokenType == JsonToken.StartObject)
+                        {
+                            var entry = JObject.Load(reader);
+                            if (!string.IsNullOrWhiteSpace(entry["Content"]?.Value<string>()) &&
+                                !string.IsNullOrWhiteSpace(entry["Id"]?.Value<string>()))
+                                yield return entry["Id"].Value<string>();
+                        }
+                        else if (!array && reader.TokenType == JsonToken.PropertyName)
+                        {
+                            string id = (string)reader.Value;
+                            while (reader.Read() && reader.TokenType == JsonToken.Comment) { }
+                            if (reader.TokenType == JsonToken.String && !string.IsNullOrWhiteSpace((string)reader.Value)
+                                && !string.IsNullOrWhiteSpace(id)) yield return id;
+                        }
+                        else break;
+                    }
+                }
+            }
+        }
+
         /// <summary>
         /// Converts an array of { Id, Content } objects to a JSON object in place.
         /// Existing JSON objects are left unchanged for compatibility with legacy and custom sources.

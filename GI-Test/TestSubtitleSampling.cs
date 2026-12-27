@@ -184,6 +184,29 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void ResettingLanguagePackRequeuesUnchangedFramesInEveryRegion()
+        {
+            using (var frame = new Mat(60, 240, MatType.CV_8UC1, Scalar.Black))
+            {
+                Cv2.Rectangle(frame, new Rect(20, 20, 60, 18), Scalar.White, -1);
+                var baselines = new List<Mat> { frame.Clone(), frame.Clone() };
+                var pending = new HashSet<int> { 1 };
+                using (var inFlight = baselines[0].Clone())
+                {
+                    PairFrameSample Sample(int index) => MainWindow.DecidePairFrame(frame, false, frame,
+                        baselines[index], 0.01, 0, 1, out _, out _, out _, out _, out _, pending.Contains(index));
+                    Assert.IsFalse(Sample(0).Changed);
+                    Assert.IsFalse(Sample(1).Changed);
+                    MainWindow.ClearOcrBaselines(baselines, pending);
+                    Assert.IsEmpty(pending);
+                    Assert.IsTrue(Sample(0).Changed && Sample(0).Stable);
+                    Assert.IsTrue(Sample(1).Changed && Sample(1).Stable);
+                    Assert.AreEqual(Cv2.CountNonZero(frame), Cv2.CountNonZero(inFlight));
+                }
+            }
+        }
+
+        [TestMethod]
         public void PausedPrefixSkipsIdenticalFramesButRechecksASmallSuffix()
         {
             using (var prefix = new Mat(100, 100, MatType.CV_8UC1, Scalar.Black))

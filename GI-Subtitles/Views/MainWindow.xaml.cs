@@ -3533,6 +3533,7 @@ namespace GI_Subtitles.Views
             long recordId = Interlocked.Increment(ref _ocrDiagnosticSequence);
             int recognitionEpoch = _recognitionEpoch;
             string ocrGame = _overlaySession.AppliedGame;
+            OptimizedMatcher scanMatcher = data?.Matcher;
             int broadFallbackMissLimit = _overlaySession.HasValidCapture ? 2 : 6;
             Stopwatch postProcessStopwatch = null;
             AutoRegionScanResult scan = null;
@@ -3636,7 +3637,8 @@ namespace GI_Subtitles.Views
                 });
                 postProcessStopwatch = recordId != 0 ? Stopwatch.StartNew() : null;
 
-                if (!string.Equals(ocrGame, _overlaySession.AppliedGame, StringComparison.Ordinal) ||
+                if (scanMatcher == null || scanMatcher != data?.Matcher ||
+                    !string.Equals(ocrGame, _overlaySession.AppliedGame, StringComparison.Ordinal) ||
                     !_overlaySession.IsAutoRegionOcrCurrent(
                         generation, expectedPrimaryPairId, expectedPrimaryCapture))
                 {
@@ -4246,6 +4248,7 @@ namespace GI_Subtitles.Views
             _isOcrRunning = true;
             int recognitionEpoch = _recognitionEpoch;
             string ocrGame = _overlaySession.AppliedGame;
+            OptimizedMatcher ocrMatcher = data?.Matcher;
             // Per-pair OCR already has an explicitly configured capture area.
             // Keep all text inside it; filter only requests without a pair region.
             bool useSubtitleTextFilter = !pairIndex.HasValue;
@@ -4485,7 +4488,8 @@ namespace GI_Subtitles.Views
                     try
                     {
                         AllowAutomaticCapture();
-                        staleWork = !forceRefresh && !_overlaySession.IsOcrWorkCurrent(workSlot, workGeneration);
+                        staleWork = ocrMatcher != data?.Matcher ||
+                            (!forceRefresh && !_overlaySession.IsOcrWorkCurrent(workSlot, workGeneration));
                         if (recognitionEpoch != _recognitionEpoch || staleWork)
                         {
                             if (!forceRefresh) _overlaySession.CompleteOcr(miss: true);
@@ -6078,6 +6082,31 @@ namespace GI_Subtitles.Views
             _dragIsCapture = false;
         }
 
+        internal void InvalidateSubtitleMatches()
+        {
+            // In-flight sampling owns clones and OCR has taken its frame out
+            // of the buffers. Drop their callbacks along with the baselines
+            // so an unchanged screen can be matched against the new pack.
+            ++_recognitionEpoch;
+            _overlaySession.InvalidateLanguagePack();
+            if (!_isOcrRunning && !_autoRegionOcrInFlight)
+                _overlaySession.CompleteOcr(miss: true);
+            StopAudio();
+            DisposePairBuffers();
+            ResetExtraPathSamplingState();
+            ApplyPairOverlay();
+        }
+
+        internal static void ClearOcrBaselines(IList<Mat> baselines, HashSet<int> waitingForText)
+        {
+            waitingForText.Clear();
+            for (int i = 0; i < baselines.Count; i++)
+            {
+                baselines[i]?.Dispose();
+                baselines[i] = null;
+            }
+        }
+
         private void DisposePairBuffers()
         {
             _lastCleanSubtitleBounds.Clear();
@@ -6086,12 +6115,7 @@ namespace GI_Subtitles.Views
                 _pairLastBinary[i]?.Dispose();
                 _pairLastBinary[i] = null;
             }
-            _pairsWaitingForText.Clear();
-            for (int i = 0; i < _pairLastOcrBinary.Count; i++)
-            {
-                _pairLastOcrBinary[i]?.Dispose();
-                _pairLastOcrBinary[i] = null;
-            }
+            ClearOcrBaselines(_pairLastOcrBinary, _pairsWaitingForText);
             for (int i = 0; i < _pairPendingOcrBinary.Count; i++)
             {
                 _pairPendingOcrBinary[i]?.Dispose();

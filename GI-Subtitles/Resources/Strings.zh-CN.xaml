@@ -36,7 +36,8 @@
 
     <sys:String x:Key="Status_Loading" xmlns:sys="clr-namespace:System;assembly=mscorlib">数据加载中......</sys:String>
 
-    <sys:String x:Key="Btn_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">同步</sys:String>
+    <sys:String x:Key="Btn_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">查询更新日期</sys:String>
+    <sys:String x:Key="RepositoryDateUnavailable" xmlns:sys="clr-namespace:System;assembly=mscorlib">无法获取更新日期，请检查仓库地址和网络连接。</sys:String>
     <sys:String x:Key="Btn_Download_All" xmlns:sys="clr-namespace:System;assembly=mscorlib">下载数据</sys:String>
     <sys:String x:Key="Btn_Download_Input" xmlns:sys="clr-namespace:System;assembly=mscorlib">下载识别</sys:String>
     <sys:String x:Key="Btn_Download_Output" xmlns:sys="clr-namespace:System;assembly=mscorlib">下载转换</sys:String>
@@ -50,7 +51,7 @@
 
 
     <!-- 帮助文案 -->
-    <sys:String x:Key="Help_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">与远程仓库同步最新语言包与元数据。</sys:String>
+    <sys:String x:Key="Help_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">查询所选游戏语言包仓库的最近更新时间，不下载文件。</sys:String>
     <sys:String x:Key="Help_Download_All" xmlns:sys="clr-namespace:System;assembly=mscorlib">按当前设置一次性下载识别语言、输出语言，以及第二输出语言（如果已启用）。</sys:String>
     <sys:String x:Key="Help_Download_Input" xmlns:sys="clr-namespace:System;assembly=mscorlib">下载当前“识别语言”的语言包或词库资源。</sys:String>
     <sys:String x:Key="Help_Download_Output" xmlns:sys="clr-namespace:System;assembly=mscorlib">下载当前“输出语言”的翻译/替换资源。</sys:String>
@@ -204,6 +205,7 @@
     <sys:String x:Key="Config_RecognizeDarkScreenSubtitles_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">暗屏过场时会自动定位原字幕所在的横向区域（检测带）并显示翻译。未框选固定显示区时，翻译会跟随检测带；这不是区域对，也不占用对话选项识别。</sys:String>
     <sys:String x:Key="Config_RecognizeDialogueOptions" xmlns:sys="clr-namespace:System;assembly=mscorlib">识别对话选项</sys:String>
     <sys:String x:Key="Config_DialogueOptionsPendingGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">请先点击「Apply」应用所选游戏，再设置对话选项识别。</sys:String>
+    <sys:String x:Key="Config_DialogueOptionsUnsupported" xmlns:sys="clr-namespace:System;assembly=mscorlib">无法确认此游戏的前台窗口，暂不支持识别对话选项。</sys:String>
     <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">仅在当前游戏处于前台时识别。悬停预览翻译，也可直接点击。开启配音后，确认选中才会朗读。&#10;根据已确认的选择学习选项位置和外观。仅在本机保存汇总特征，不保存截图或鼠标轨迹。关闭此项会清除本游戏的学习记录。</sys:String>
     <sys:String x:Key="ExtraPath_BoxDisplay" xmlns:sys="clr-namespace:System;assembly=mscorlib">框选显示区</sys:String>
     <sys:String x:Key="ExtraPath_ClearDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">清回默认</sys:String>
