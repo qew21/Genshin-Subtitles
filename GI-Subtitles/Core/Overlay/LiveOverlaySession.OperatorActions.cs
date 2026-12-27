@@ -26,7 +26,10 @@ namespace GI_Subtitles.Core.Overlay
 
         private readonly List<ActivityLogRow> _activityLog = new List<ActivityLogRow>();
         private DateTime? _hintExpiresAt;
-        private int _pendingVoiceLogIndex = -1;
+        // Confirmations can share a playback generation while an earlier
+        // option is still downloading. Mark only the request that starts.
+        private readonly List<(VoicePlayRequest Request, ActivityLogRow Row)> _pendingVoiceLogs =
+            new List<(VoicePlayRequest, ActivityLogRow)>();
 
         public event EventHandler HintChanged;
 
@@ -71,6 +74,7 @@ namespace GI_Subtitles.Core.Overlay
             }
             _darkScreenGeneration++;
             _dialogueOptionsGeneration++;
+            SetDialogueHoverPreview(null);
             if (clearDisplay)
             {
                 ClearDarkScreen();
@@ -100,6 +104,7 @@ namespace GI_Subtitles.Core.Overlay
         {
             Tick();
             SubtitlesVisible = false;
+            SetDialogueHoverPreview(null);
             WriteOperatorAction(OperatorJob.HideSubtitles, null, HintResourceSubtitlesHidden);
         }
 
@@ -167,18 +172,27 @@ namespace GI_Subtitles.Core.Overlay
 
         public void NoteVoicePlaybackStarted()
         {
-            if (_pendingVoiceLogIndex >= 0 && _pendingVoiceLogIndex < _activityLog.Count)
-            {
-                ActivityLogRow row = _activityLog[_pendingVoiceLogIndex];
-                if (row.IncludeVoiceJob())
-                {
-                    ActivityLogChanged?.Invoke(
-                        this,
-                        new ActivityLogChangedEventArgs(null, row, removedCount: 0));
-                }
-            }
+            if (_pendingVoiceLogs.Count != 0) NoteVoicePlaybackStarted(_pendingVoiceLogs[0].Request);
+        }
 
-            _pendingVoiceLogIndex = -1;
+        internal void NoteVoicePlaybackStarted(bool extraPath)
+        {
+            var pending = _pendingVoiceLogs.Find(item => item.Request.ExtraPath == extraPath);
+            if (pending.Request != null) NoteVoicePlaybackStarted(pending.Request);
+        }
+
+        internal void NoteVoicePlaybackStarted(VoicePlayRequest request)
+        {
+            int index = _pendingVoiceLogs.FindIndex(item => item.Request == request);
+            if (index < 0) return;
+            ActivityLogRow row = _pendingVoiceLogs[index].Row;
+            _pendingVoiceLogs.RemoveAt(index);
+            if (row.IncludeVoiceJob())
+            {
+                ActivityLogChanged?.Invoke(
+                    this,
+                    new ActivityLogChangedEventArgs(null, row, removedCount: 0));
+            }
         }
 
         public void NoteLanguagePackLoadStarted(string language)
@@ -213,6 +227,47 @@ namespace GI_Subtitles.Core.Overlay
             {
                 ClearHint();
             }
+        }
+
+        private string _sourceLanguage;
+        private string _targetLanguages;
+        internal Favorites.Dialogue LatestDialogue { get; private set; }
+
+        private Favorites.Dialogue CaptureDialogue(string original, string translation, bool updateLatest)
+        {
+            var dialogue = Favorites.Dialogue.Capture(AppliedGame, _sourceLanguage, _targetLanguages,
+                original, translation, LatestDialogue);
+            if (updateLatest && dialogue != null) LatestDialogue = dialogue;
+            return dialogue;
+        }
+
+        internal void InvalidateLanguagePack()
+        {
+            // A same-game update leaves the layout and recognition mode in
+            // place, but neither displayed lines nor pending matches are valid.
+            SetDialogueLanguages(null, null, null);
+            InvalidateRecognitionWork(clearDisplay: true);
+        }
+
+        internal void SetDialogueLanguages(string input, string output, string second)
+        {
+            string targets = string.IsNullOrWhiteSpace(second) ? output : output + " + " + second;
+            if (_sourceLanguage != input || _targetLanguages != targets)
+            {
+                LatestDialogue = null;
+                _matchCache.Clear();
+            }
+            _sourceLanguage = input;
+            _targetLanguages = targets;
+        }
+
+        internal void ShowFavoriteHint(string resourceKey)
+        {
+            HintResourceKey = resourceKey;
+            HintFormatArguments = null;
+            HintVisible = true;
+            _hintExpiresAt = _utcNow().AddMilliseconds(HintDurationMs);
+            HintChanged?.Invoke(this, EventArgs.Empty);
         }
 
         private void WriteOperatorAction(
@@ -350,8 +405,11 @@ namespace GI_Subtitles.Core.Overlay
                 isRepeat);
         }
 
-        private void WriteDialogueChoiceRow(string ocrText)
+        private void WriteDialogueChoiceRow(string echo, string original, string translation)
         {
+            // Legacy ExtraPathSample choices only carry the display text. Matched
+            // choices keep the source and translation separate from the display marker.
+            bool matched = !string.IsNullOrWhiteSpace(original);
             AppendActivityLogRow(
                 _utcNow(),
                 new[] { OperatorJob.Match },
@@ -360,9 +418,9 @@ namespace GI_Subtitles.Core.Overlay
                 false,
                 null,
                 null,
-                ocrText,
-                null,
-                null,
+                matched ? null : echo,
+                matched ? original : null,
+                matched ? translation : null,
                 false,
                 false,
                 false);
@@ -415,23 +473,23 @@ namespace GI_Subtitles.Core.Overlay
                 detectionMiss,
                 matchMiss,
                 isRepeat);
+            // Capture the context at recognition time, before game or language switches.
+            if (!detectionMiss && !matchMiss)
+            {
+                // A newly hovered choice can finish OCR while the previous confirmation
+                // is still shown. Keep it available in the log until its preview takes over.
+                bool hiddenPreview = scope == ActivityLogScope.DialogueOptions &&
+                    row.Job == OperatorJob.Capture && _echoContent.Length != 0;
+                row.FavoriteText = CaptureDialogue(original, translation, updateLatest: !hiddenPreview);
+            }
             _activityLog.Add(row);
 
             int removedCount = _activityLog.Count - MaxActivityLogRows;
             if (removedCount > 0)
             {
+                for (int i = 0; i < removedCount && _pendingVoiceLogs.Count != 0; i++)
+                    _pendingVoiceLogs.RemoveAll(item => item.Row == _activityLog[i]);
                 _activityLog.RemoveRange(0, removedCount);
-                if (_pendingVoiceLogIndex >= 0)
-                {
-                    if (_pendingVoiceLogIndex < removedCount)
-                    {
-                        _pendingVoiceLogIndex = -1;
-                    }
-                    else
-                    {
-                        _pendingVoiceLogIndex -= removedCount;
-                    }
-                }
             }
 
             ActivityLogChanged?.Invoke(
@@ -439,15 +497,15 @@ namespace GI_Subtitles.Core.Overlay
                 new ActivityLogChangedEventArgs(row, null, removedCount));
         }
 
-        private void RememberVoiceLogRow()
+        private void RememberVoiceLogRow(VoicePlayRequest request)
         {
-            _pendingVoiceLogIndex = _activityLog.Count - 1;
+            // A new primary line supersedes any extra speech that has not started.
+            if (!request.ExtraPath) ClearPendingVoiceLog();
+            if (_activityLog.Count != 0)
+                _pendingVoiceLogs.Add((request, _activityLog[_activityLog.Count - 1]));
         }
 
-        private void ClearPendingVoiceLog()
-        {
-            _pendingVoiceLogIndex = -1;
-        }
+        private void ClearPendingVoiceLog() => _pendingVoiceLogs.Clear();
 
         private void ClearHint()
         {

@@ -25,9 +25,10 @@ namespace GI_Subtitles.Common
             return File.GetLastWriteTimeUtc(first) <= built && File.GetLastWriteTimeUtc(second) <= built;
         }
 
-        public static Dictionary<string, string> CreateVoiceContentDictionary(string inputFilePath, string outputFilePath, string userName)
+        public static Dictionary<string, string> CreateVoiceContentDictionary(string inputFilePath, string outputFilePath,
+            string userName, string contentPath = null)
         {
-            var jsonFilePath = Path.Combine(Path.GetDirectoryName(inputFilePath),
+            var jsonFilePath = contentPath ?? Path.Combine(Path.GetDirectoryName(inputFilePath),
                 $"{Path.GetFileNameWithoutExtension(inputFilePath)}_{Path.GetFileNameWithoutExtension(outputFilePath)}.json");
             if (CanReuseMergedMap(jsonFilePath, inputFilePath, outputFilePath))
             {
@@ -130,17 +131,19 @@ namespace GI_Subtitles.Common
             }
         }
 
+        // ID -> two translations is a different format from the text -> text
+        // pair used by search, even when the two language codes are identical.
+        internal static string MultiOutputPath(string first, string second) =>
+            Path.Combine(Path.GetDirectoryName(first),
+                $"{Path.GetFileNameWithoutExtension(first)}_{Path.GetFileNameWithoutExtension(second)}.dual.json");
+
         /// <summary>
         /// Build a merged output json where each key maps to two-language content joined by '\n'.
         /// Returns the merged json path (cached on disk).
         /// </summary>
         public static string BuildMultiOutputJson(string inputFilePath, string outputFilePath1, string outputFilePath2)
         {
-            var dir = Path.GetDirectoryName(inputFilePath);
-            var name1 = Path.GetFileNameWithoutExtension(outputFilePath1);
-            var name2 = Path.GetFileNameWithoutExtension(outputFilePath2);
-            var mergedName = $"{name1}_{name2}.json";
-            var mergedPath = Path.Combine(dir, mergedName);
+            string mergedPath = MultiOutputPath(outputFilePath1, outputFilePath2);
 
             if (CanReuseMergedMap(mergedPath, outputFilePath1, outputFilePath2))
             {

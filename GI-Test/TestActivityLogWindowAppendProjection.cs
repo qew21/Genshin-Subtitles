@@ -9,7 +9,7 @@ using System.Windows.Threading;
 using GI_Subtitles.Core.Overlay;
 using GI_Subtitles.Views;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using CoreConfig = GI_Subtitles.Core.Config.Config;
+using GI_Subtitles.Core.Favorites;
 
 namespace GI_Test
 {
@@ -77,7 +77,11 @@ namespace GI_Test
             {
                 EnsureApplication();
                 LiveOverlaySession session = CreateSession();
-                AppendPipelineRow(session, index: 0, isRepeat: false);
+                session.SetCapture(0, new OverlayRect(10, 80, 200, 30));
+                session.SetDisplay(0, new OverlayRect(20, 40, 250, 35));
+                session.ApplyPairResult(0, false, "translation", ocrText: "ocr", original: "original", force: true);
+                var request = session.TakeVoicePlayRequest();
+                Assert.IsNotNull(request);
 
                 ActivityLogWindow window = OpenWindow(session);
                 try
@@ -103,12 +107,7 @@ namespace GI_Test
                     {
                         // Session mutates the already-consumed row, then notifies —
                         // the same signal as an append, but Consume returns nothing.
-                        FieldInfo pending = typeof(LiveOverlaySession).GetField(
-                            "_pendingVoiceLogIndex",
-                            BindingFlags.Instance | BindingFlags.NonPublic);
-                        Assert.IsNotNull(pending);
-                        pending.SetValue(session, 0);
-                        session.NoteVoicePlaybackStarted();
+                        session.NoteVoicePlaybackStarted(request);
                         Pump(window.Dispatcher);
 
                         Assert.AreNotEqual(jobBefore, rows[0].Job,
@@ -136,64 +135,78 @@ namespace GI_Test
             RunOnSta(delegate
             {
                 EnsureApplication();
-                bool? previous = CoreConfig.Contains("LogDenoise")
-                    ? (bool?)CoreConfig.Get("LogDenoise", true)
-                    : null;
+                bool hideRepeats = true;
+                LiveOverlaySession session = CreateSession();
+                AppendPipelineRow(session, index: 0, isRepeat: false);
+                AppendPipelineRow(session, index: 1, isRepeat: true);
+                AppendPipelineRow(session, index: 2, isRepeat: false);
+                ActivityLogWindow window = OpenWindow(session, () => hideRepeats);
                 try
                 {
-                    CoreConfig.Set("LogDenoise", true);
-                    LiveOverlaySession session = CreateSession();
-                    AppendPipelineRow(session, index: 0, isRepeat: false);
-                    AppendPipelineRow(session, index: 1, isRepeat: true);
-                    AppendPipelineRow(session, index: 2, isRepeat: false);
+                    ObservableCollection<ActivityLogRowView> rows = RowsOf(window);
+                    Assert.AreEqual(2, rows.Count);
+                    Assert.IsFalse(rows[0].IsRepeat);
+                    Assert.IsFalse(rows[1].IsRepeat);
 
-                    ActivityLogWindow window = OpenWindow(session);
-                    try
-                    {
-                        ObservableCollection<ActivityLogRowView> rows = RowsOf(window);
-                        Assert.AreEqual(2, rows.Count);
-                        Assert.IsFalse(rows[0].IsRepeat);
-                        Assert.IsFalse(rows[1].IsRepeat);
+                    hideRepeats = false;
+                    window.ApplyLogDenoiseSetting();
+                    Pump(window.Dispatcher);
 
-                        CoreConfig.Set("LogDenoise", false);
-                        window.ApplyLogDenoiseSetting();
-                        Pump(window.Dispatcher);
+                    Assert.AreEqual(3, rows.Count);
+                    Assert.IsFalse(rows[0].IsRepeat);
+                    Assert.IsTrue(rows[1].IsRepeat);
+                    Assert.IsFalse(rows[2].IsRepeat);
 
-                        Assert.AreEqual(3, rows.Count);
-                        Assert.IsFalse(rows[0].IsRepeat);
-                        Assert.IsTrue(rows[1].IsRepeat);
-                        Assert.IsFalse(rows[2].IsRepeat);
+                    hideRepeats = true;
+                    window.ApplyLogDenoiseSetting();
+                    Pump(window.Dispatcher);
 
-                        CoreConfig.Set("LogDenoise", true);
-                        window.ApplyLogDenoiseSetting();
-                        Pump(window.Dispatcher);
-
-                        Assert.AreEqual(2, rows.Count);
-                        Assert.IsFalse(rows[0].IsRepeat);
-                        Assert.IsFalse(rows[1].IsRepeat);
-                    }
-                    finally
-                    {
-                        ForceClose(window);
-                    }
+                    Assert.AreEqual(2, rows.Count);
+                    Assert.IsFalse(rows[0].IsRepeat);
+                    Assert.IsFalse(rows[1].IsRepeat);
                 }
                 finally
                 {
-                    if (previous.HasValue)
-                    {
-                        CoreConfig.Set("LogDenoise", previous.Value);
-                    }
-                    else
-                    {
-                        CoreConfig.Remove("LogDenoise");
-                    }
+                    ForceClose(window);
                 }
             });
         }
 
-        private static ActivityLogWindow OpenWindow(LiveOverlaySession session)
+        [TestMethod]
+        public void ConfirmedChoiceShowsOriginalAndTranslationWithLogDenoiseOn()
         {
-            var window = new ActivityLogWindow(session)
+            RunOnSta(delegate
+            {
+                EnsureApplication();
+                var session = CreateSession();
+                session.SetCapture(0, new OverlayRect(10, 80, 200, 30));
+                session.SetDisplay(0, new OverlayRect(20, 40, 250, 35));
+                session.SetDialogueLanguages("CHS", "EN", "");
+                session.SetDialogueOptionScan(true);
+                session.StartRecognition();
+                ActivityLogWindow window = OpenWindow(session);
+                try
+                {
+                    session.SetDialogueHoverPreview("Wait", "等等");
+                    session.ConfirmDialogueButton("Go", requestVoice: false, original: "出发");
+                    Pump(window.Dispatcher);
+                    var rows = RowsOf(window);
+                    string result = rows[rows.Count - 1].Result;
+                    StringAssert.Contains(result, "出发");
+                    StringAssert.Contains(result, "Go");
+                    Assert.IsFalse(result.Contains("Wait"));
+                    Assert.AreEqual("出发", session.LatestDialogue.Original);
+                }
+                finally
+                {
+                    ForceClose(window);
+                }
+            });
+        }
+
+        private static ActivityLogWindow OpenWindow(LiveOverlaySession session, Func<bool> hideRepeats = null)
+        {
+            var window = new ActivityLogWindow(session, FavoriteStore.Default, hideRepeats ?? (() => true))
             {
                 ShowActivated = false,
                 ShowInTaskbar = false,

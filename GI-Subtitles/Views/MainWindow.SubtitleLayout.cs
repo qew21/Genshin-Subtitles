@@ -22,6 +22,6 @@ namespace GI_Subtitles.Views
             _overlaySession.NoteSubtitleOverflow(ordinal);
         }
 
-        internal double SubtitleDisplayScale(OverlayRect display) => GetDisplayScale(display);
+        internal System.Windows.Rect SubtitleCanvasRect(OverlayRect display) => OverlayGeometry.ToCanvas(OverlayCanvas, display);
     }
 }

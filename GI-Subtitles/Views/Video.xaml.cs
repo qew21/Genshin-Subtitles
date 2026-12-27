@@ -10,6 +10,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -50,6 +51,7 @@ namespace GI_Subtitles.Views
         private bool _keepSelectionVisible = false; // Whether to keep the selection visible
         private bool _isEditingSubtitle = false; // Whether to mark whether the subtitle is being edited
         private VideoCapture videoCapture;
+        private CancellationTokenSource _processing;
         private OptimizedMatcher _matcher;
         PaddleOCREngine engine;
 
@@ -90,33 +92,33 @@ namespace GI_Subtitles.Views
                 Dispatcher.BeginInvoke(new Action(() => Topmost = false),
                     System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             };
+            Closing += (s, e) =>
+            {
+                if (_processing == null) return;
+                // The settings window owns the OCR engine. Do not return it to
+                // the owner until the current native OCR call has finished.
+                e.Cancel = true;
+                _processing.Cancel();
+                ProgressStatusText.Text = "正在停止处理…";
+            };
             Closed += (s, e) =>
             {
                 videoCapture?.Dispose();
                 videoCapture = null;
             };
 
-            // Calculate the image boundaries
+            // A cancelled drag must not leave a stale confirmed region enabled.
+            SelectionCanvas.LostMouseCapture += (s, e) =>
+            {
+                if (!_isSelecting && !_isMoving && !_isResizing) return;
+                _isSelecting = _isMoving = _isResizing = false;
+                _resizeHandle = ResizeHandle.None;
+                ClearSelection();
+            };
             PreviewImage.Loaded += (s, e) => UpdateImageBounds();
             PreviewImage.SizeChanged += (s, e) => UpdateImageBounds();
 
-            // Listen for container size changes (after InitializeComponent)
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                var container = this.FindName("PreviewContainer") as FrameworkElement;
-                if (container != null)
-                {
-                    container.SizeChanged += (s, e) => UpdateImageBounds();
-                }
-            }), System.Windows.Threading.DispatcherPriority.Loaded);
-
-            // Listen for window size changes
-            this.SizeChanged += (s, e) =>
-            {
-                // Delay update, wait for layout to complete
-                Dispatcher.BeginInvoke(new Action(() => UpdateImageBounds()),
-                    System.Windows.Threading.DispatcherPriority.Loaded);
-            };
+            PreviewContainer.SizeChanged += (s, e) => UpdateImageBounds();
 
             // Bind the subtitle list
             SubtitleListBox.ItemsSource = Subtitles;
@@ -135,24 +137,13 @@ namespace GI_Subtitles.Views
             var source = PreviewImage.Source as BitmapSource;
             if (source == null) return;
 
-            // Use the actual size of PreviewContainer to calculate the image display area
-            // The canvas covers the entire grid, so the coordinates are relative to the grid
-            FrameworkElement container = null;
-            try
-            {
-                container = this.FindName("PreviewContainer") as FrameworkElement;
-            }
-            catch { }
-
-            if (container == null || container.ActualWidth <= 0 || container.ActualHeight <= 0)
-            {
-                // If the container hasn't been rendered, use the size of the Image control
-                if (PreviewImage.ActualWidth <= 0 || PreviewImage.ActualHeight <= 0)
-                    return;
-                container = PreviewImage;
-            }
+            var container = PreviewContainer;
+            if (container.ActualWidth <= 0 || container.ActualHeight <= 0) return;
 
             // Calculate the actual display area of the image in the container (considering Stretch="Uniform")
+            var pending = SelectionRect.Visibility == Visibility.Visible && SelectedRegion.IsEmpty &&
+                !_isSelecting && !_isMoving && !_isResizing && _imageBounds.Width > 0 && _imageBounds.Height > 0
+                ? GetSelectedRegionInVideoSpace() : System.Drawing.Rectangle.Empty;
             double scale = Math.Min(
                 container.ActualWidth / source.PixelWidth,
                 container.ActualHeight / source.PixelHeight);
@@ -171,12 +162,9 @@ namespace GI_Subtitles.Views
                 renderedWidth,
                 renderedHeight);
 
-            // If the selection exists, update the selection position to fit the new boundaries
-            if (SelectionRect.Visibility == Visibility.Visible)
-            {
-                ConstrainSelectionToImage();
-                UpdateHandles();
-            }
+            if (SelectionRect.Visibility == Visibility.Visible && !SelectedRegion.IsEmpty)
+                ShowRegion(SelectedRegion);
+            else if (!pending.IsEmpty) ShowRegion(pending);
         }
 
         private void OpenVideo_Click(object sender, RoutedEventArgs e)
@@ -186,81 +174,144 @@ namespace GI_Subtitles.Views
                 Filter = "Video files|*.mp4;*.avi;*.mov;*.mkv|All files|*.*"
             };
 
-            if (dialog.ShowDialog() == true)
+            if (dialog.ShowDialog() == true) TryOpenVideo(dialog.FileName);
+        }
+
+        private void TryOpenVideo(string path)
+        {
+            try { OpenVideo(path); }
+            catch (Exception ex)
             {
-                _videoPath = dialog.FileName;
-                videoCapture?.Dispose();
-                videoCapture = new VideoCapture(_videoPath);
-                if (!videoCapture.IsOpened())
-                    throw new InvalidOperationException("Failed to open video, please try to convert to .avi format.");
-
-                _videoResolution = new System.Drawing.Size(
-                    (int)videoCapture.FrameWidth,
-                    (int)videoCapture.FrameHeight);
-
-                _videoFps = videoCapture.Fps;
-                if (_videoFps <= 0) _videoFps = 30; // Default frame rate
-                LoadFrameAtTime(_videoPath, 0);
-                JumpToTime.IsEnabled = true;
-                LoadRegion.IsEnabled = true;
-
-                // Automatically try to load the saved selection information
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    TryAutoLoadRegion();
-                }), System.Windows.Threading.DispatcherPriority.Loaded);
+                Logger.Log.Error(ex);
+                MessageBox.Show($"无法打开视频 {path}：{ex.Message}", "视频", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
-        private void LoadFrameAtTime(string videoPath, double timeSeconds)
+        // The picker and file drop must switch path, decoder and preview together.
+        // Leave the existing video intact when the replacement cannot be decoded.
+        internal void OpenVideo(string path)
         {
+            var next = new VideoCapture(path);
             try
             {
-                // Jump to the specified time
-                double totalDuration = videoCapture.Get(VideoCaptureProperties.FrameCount) / _videoFps;
-                _totalDurationSeconds = totalDuration;
-                timeSeconds = Math.Max(0, Math.Min(timeSeconds, totalDuration));
-                _currentTimeSeconds = timeSeconds;
-
-                // Update the slider range
+                if (!next.IsOpened()) throw new InvalidDataException("无法打开视频文件。");
+                double fps = next.Fps;
+                int count = next.FrameCount;
+                if (!(fps > 0) || double.IsInfinity(fps) || count <= 0)
+                    throw new InvalidDataException("无法读取视频帧率或时长。");
+                using var first = new Mat();
+                if (!next.Read(first) || first.Empty()) throw new InvalidDataException("无法解码视频首帧。");
+                var preview = MatToBitmapSource(first);
+                videoCapture?.Dispose();
+                videoCapture = next;
+                next = null;
+                _videoPath = path;
+                _videoResolution = new System.Drawing.Size(first.Width, first.Height);
+                _videoFps = fps;
+                _totalDurationSeconds = count / fps;
+                _isSliderDragging = false;
+                _isSelecting = _isMoving = _isResizing = false;
+                _resizeHandle = ResizeHandle.None;
+                ClearSelection();
+                Subtitles.Clear();
+                _currentSrtEntries.Clear();
+                ManualInputTextBox.Clear();
+                ManualOutputTextBox.Clear();
+                ManualOutputTextBox.ToolTip = null;
+                ManualMatchResultTextBox.Clear();
+                ExportSrtButton.Visibility = ProgressPanel.Visibility = Visibility.Collapsed;
+                ProgressStatusText.Text = ProgressSpeedText.Text = "";
+                ProgressStatusText.ToolTip = null;
                 TimeSlider.Maximum = 1000;
-                TimeSlider.IsEnabled = true;
-                _isSliderDragging = false; // Reset the dragging state
-                UpdateTimeSliderPosition();
-                UpdateTimeDisplay();
-
-                // Jump using milliseconds (more accurate)
-                videoCapture.Set(VideoCaptureProperties.PosMsec, timeSeconds * 1000);
-
-                using var mat = new Mat();
-                videoCapture.Read(mat); // Read the current frame
-
-                if (mat.Empty())
-                    throw new Exception("Failed to read video frame.");
-
-                // Convert to BitmapSource for WPF display
-                var bitmapSource = MatToBitmapSource(mat);
-                PreviewImage.Source = (BitmapSource)bitmapSource;
-                SelectionCanvas.Visibility = Visibility.Visible;
-
-                // Update the current time display
-                UpdateCurrentTimeDisplay();
-
-                // Clear the previous selection (if not set to keep visible)
-                if (!_keepSelectionVisible)
-                {
-                    ClearSelection();
-                }
-
-                // Update the image boundaries (wait for layout to complete)
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    UpdateImageBounds();
-                }), System.Windows.Threading.DispatcherPriority.Loaded);
+                TimeSlider.IsEnabled = JumpToTime.IsEnabled = LoadRegion.IsEnabled = true;
+                ShowPreviewFrame(preview, 0);
+                PreviewImage.UpdateLayout();
+                UpdateImageBounds();
+                TryAutoLoadRegion();
             }
+            finally { next?.Dispose(); }
+        }
+
+        private void ShowPreviewFrame(BitmapSource source, double time)
+        {
+            PreviewImage.Source = source;
+            SelectionCanvas.Visibility = Visibility.Visible;
+            _currentTimeSeconds = time;
+            TimeInput.Text = FormatTimeString(time);
+            UpdateTimeSliderPosition();
+            UpdateTimeDisplay();
+            if (!_keepSelectionVisible) HideSelection();
+        }
+
+        internal void SeekPreview(double timeSeconds)
+        {
+            if (videoCapture == null || double.IsNaN(timeSeconds) || double.IsInfinity(timeSeconds))
+                throw new InvalidOperationException("视频或跳转时间无效。");
+            using var mat = new Mat();
+            double actual = SeekFrame(videoCapture, timeSeconds, mat);
+            ShowPreviewFrame(MatToBitmapSource(mat), actual);
+        }
+
+        internal static double SeekFrame(VideoCapture capture, double target, Mat frame)
+        {
+            // OpenCV also converts PosMsec seeks to frame numbers using average
+            // FPS. Verify the returned presentation time before showing a frame.
+            double fps = capture.Fps;
+            int count = capture.FrameCount;
+            target = Math.Max(0, Math.Min(target, count / fps));
+            int lower = 0, upper = count - 1;
+            int index = Math.Min(upper, (int)Math.Floor(target * fps + 1e-7));
+            double bestTime = -1;
+            using var probe = new Mat();
+            while (lower <= upper)
+            {
+                if (!capture.Set(VideoCaptureProperties.PosFrames, index) || !capture.Read(probe) || probe.Empty())
+                    throw new InvalidDataException($"无法读取第 {index + 1} 帧。");
+                double pts = VideoProcessor.FrameSeconds(capture);
+                if (!(pts >= 0) || double.IsInfinity(pts) || (index > 0 && pts == 0))
+                {
+                    Logger.Log.Warn($"预览帧 {index + 1} 的时间戳不可用，按 {fps:F3} FPS 估算。");
+                    pts = index / fps;
+                }
+                if (pts <= target + 1e-7 || index == 0)
+                {
+                    if (pts > bestTime)
+                    {
+                        probe.CopyTo(frame);
+                        bestTime = pts;
+                    }
+                    if (target - pts < 1 / fps) break;
+                    // On VFR sources the last advertised frame number can still
+                    // land before the final group of pictures. Decode its tail.
+                    if (index == count - 1)
+                    {
+                        while (capture.Grab())
+                        {
+                            double next = VideoProcessor.FrameSeconds(capture);
+                            if (!(next > bestTime) || next > target + 1e-7) break;
+                            if (!capture.Retrieve(frame) || frame.Empty())
+                                throw new InvalidDataException("无法解码视频末尾帧。");
+                            bestTime = next;
+                        }
+                        break;
+                    }
+                    lower = index + 1;
+                }
+                else upper = index - 1;
+                index = lower + (upper - lower) / 2;
+            }
+            if (bestTime < 0) throw new InvalidDataException("无法定位视频帧。");
+            return bestTime;
+        }
+
+        private void LoadFrameAtTime(double timeSeconds)
+        {
+            try { SeekPreview(timeSeconds); }
             catch (Exception ex)
             {
-                MessageBox.Show($"Failed to load video: {ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                _isSliderDragging = false;
+                UpdateTimeSliderPosition();
+                MessageBox.Show($"视频定位失败：{ex.Message}", "视频", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -269,7 +320,7 @@ namespace GI_Subtitles.Views
             var timeSpan = TimeSpan.FromSeconds(_currentTimeSeconds);
             if (timeSpan.TotalHours >= 1)
             {
-                CurrentTimeText.Text = $"{timeSpan.Hours:D2}:{timeSpan.Minutes:D2}:{timeSpan.Seconds:D2}";
+                CurrentTimeText.Text = $"{(long)timeSpan.TotalHours:D2}:{timeSpan.Minutes:D2}:{timeSpan.Seconds:D2}";
             }
             else
             {
@@ -298,7 +349,7 @@ namespace GI_Subtitles.Views
                 var totalSpan = TimeSpan.FromSeconds(_totalDurationSeconds);
                 if (totalSpan.TotalHours >= 1)
                 {
-                    TotalTimeText.Text = $"{totalSpan.Hours:D2}:{totalSpan.Minutes:D2}:{totalSpan.Seconds:D2}";
+                    TotalTimeText.Text = $"{(long)totalSpan.TotalHours:D2}:{totalSpan.Minutes:D2}:{totalSpan.Seconds:D2}";
                 }
                 else
                 {
@@ -319,26 +370,27 @@ namespace GI_Subtitles.Views
         private double ParseTimeString(string timeStr)
         {
             if (string.IsNullOrWhiteSpace(timeStr))
-                return 0;
+                throw new FormatException("请输入跳转时间。");
 
             // Supported formats: MM:SS or HH:MM:SS
             var parts = timeStr.Split(':');
             if (parts.Length == 2)
             {
                 // MM:SS
-                if (int.TryParse(parts[0], out int minutes) && int.TryParse(parts[1], out int seconds))
+                if (int.TryParse(parts[0], out int minutes) && minutes >= 0 &&
+                    int.TryParse(parts[1], out int seconds) && seconds >= 0 && seconds < 60)
                 {
-                    return minutes * 60 + seconds;
+                    return minutes * 60d + seconds;
                 }
             }
             else if (parts.Length == 3)
             {
                 // HH:MM:SS
-                if (int.TryParse(parts[0], out int hours) &&
-                    int.TryParse(parts[1], out int minutes) &&
-                    int.TryParse(parts[2], out int seconds))
+                if (int.TryParse(parts[0], out int hours) && hours >= 0 &&
+                    int.TryParse(parts[1], out int minutes) && minutes >= 0 && minutes < 60 &&
+                    int.TryParse(parts[2], out int seconds) && seconds >= 0 && seconds < 60)
                 {
-                    return hours * 3600 + minutes * 60 + seconds;
+                    return hours * 3600d + minutes * 60 + seconds;
                 }
             }
 
@@ -350,7 +402,7 @@ namespace GI_Subtitles.Views
             var timeSpan = TimeSpan.FromSeconds(seconds);
             if (timeSpan.TotalHours >= 1)
             {
-                return $"{timeSpan.Hours:D2}:{timeSpan.Minutes:D2}:{timeSpan.Seconds:D2}";
+                return $"{(long)timeSpan.TotalHours:D2}:{timeSpan.Minutes:D2}:{timeSpan.Seconds:D2}";
             }
             else
             {
@@ -369,7 +421,7 @@ namespace GI_Subtitles.Views
             try
             {
                 double timeSeconds = ParseTimeString(TimeInput.Text);
-                LoadFrameAtTime(_videoPath, timeSeconds);
+                LoadFrameAtTime(timeSeconds);
             }
             catch (Exception ex)
             {
@@ -383,7 +435,7 @@ namespace GI_Subtitles.Views
             {
                 double ratio = TimeSlider.Value / 1000.0;
                 double targetTime = ratio * _totalDurationSeconds;
-                LoadFrameAtTime(_videoPath, targetTime);
+                LoadFrameAtTime(targetTime);
             }
         }
 
@@ -398,9 +450,10 @@ namespace GI_Subtitles.Views
             {
                 double ratio = TimeSlider.Value / 1000.0;
                 double targetTime = ratio * _totalDurationSeconds;
-                LoadFrameAtTime(_videoPath, targetTime);
+                LoadFrameAtTime(targetTime);
             }
             _isSliderDragging = false;
+            UpdateTimeSliderPosition();
         }
 
         // Drag support
@@ -428,16 +481,7 @@ namespace GI_Subtitles.Views
                     string ext = System.IO.Path.GetExtension(filePath).ToLower();
                     if (ext == ".mp4" || ext == ".avi" || ext == ".mov" || ext == ".mkv")
                     {
-                        _videoPath = filePath;
-                        LoadFrameAtTime(_videoPath, 0);
-                        JumpToTime.IsEnabled = true;
-                        LoadRegion.IsEnabled = true;
-
-                        // Automatically try to load the saved selection information
-                        Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            TryAutoLoadRegion();
-                        }), System.Windows.Threading.DispatcherPriority.Loaded);
+                        TryOpenVideo(filePath);
                     }
                 }
             }
@@ -447,8 +491,12 @@ namespace GI_Subtitles.Views
         {
             var pos = e.GetPosition(SelectionCanvas);
 
-            // Check if it is clicked on the adjustment handle
             _resizeHandle = GetResizeHandle(pos);
+            if (!_imageBounds.Contains(pos) && _resizeHandle == ResizeHandle.None) return;
+            if (!SelectionCanvas.CaptureMouse()) return;
+            SelectedRegion = System.Drawing.Rectangle.Empty;
+            ProcessVideo.IsEnabled = Confirm.IsEnabled = false;
+
             if (_resizeHandle != ResizeHandle.None)
             {
                 _isResizing = true;
@@ -526,6 +574,7 @@ namespace GI_Subtitles.Views
                 _isResizing = false;
                 _resizeHandle = ResizeHandle.None;
 
+                SelectionCanvas.ReleaseMouseCapture();
                 // Verify that the selection is valid
                 if (SelectionRect.Width < 5 || SelectionRect.Height < 5)
                 {
@@ -857,24 +906,29 @@ namespace GI_Subtitles.Views
 
         private void ClearSelection()
         {
-            // If the keep selection visible is set, do not hide
-            if (_keepSelectionVisible && SelectionRect.Visibility == Visibility.Visible)
-            {
-                return;
-            }
+            SelectedRegion = System.Drawing.Rectangle.Empty;
+            ProcessVideo.IsEnabled = false;
+            _keepSelectionVisible = false;
+            ToggleSelectionButton.Content = "显示选区";
+            HideSelection();
+        }
+
+        private void HideSelection()
+        {
             SelectionRect.Visibility = Visibility.Collapsed;
             UpdateHandles();
             InfoBorder.Visibility = Visibility.Collapsed;
             Confirm.IsEnabled = false;
-            Clear.IsEnabled = false;
-            ProcessVideo.IsEnabled = false;
+            Clear.IsEnabled = !SelectedRegion.IsEmpty;
         }
 
         private void ConfirmRegion_Click(object sender, RoutedEventArgs e)
         {
             // Convert the WPF coordinates to the original video resolution coordinates
             var rect = GetSelectedRegionInVideoSpace();
+            if (rect.IsEmpty) return;
             SelectedRegion = rect;
+            ProcessVideo.IsEnabled = true;
 
             // Save the selection information to the JSON file
             try
@@ -883,7 +937,8 @@ namespace GI_Subtitles.Views
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Failed to save selection information: {ex.Message}", "Warning", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show($"选区已在本次会话中生效，保存失败：{ex.Message}", "视频", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
             }
 
             MessageBox.Show($"Selected region: {rect.X}, {rect.Y}, {rect.Width}x{rect.Height}\n" +
@@ -892,8 +947,6 @@ namespace GI_Subtitles.Views
                             $"Selection information saved to JSON file",
                             "Region confirmed", MessageBoxButton.OK, MessageBoxImage.Information);
 
-            // Enable the process video button
-            ProcessVideo.IsEnabled = true;
         }
 
         private string GetJsonFilePath()
@@ -938,9 +991,11 @@ namespace GI_Subtitles.Views
 
                 LoadRegionFromFile(jsonPath, showMessage: false);
             }
-            catch
+            catch (Exception ex)
             {
-                // Silent failure
+                Logger.Log.Warn($"视频选区加载失败 {GetJsonFilePath()}: {ex.Message}");
+                MessageBox.Show($"无法恢复选区，请重新框选或检查 {GetJsonFilePath()}：{ex.Message}", "视频",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -974,12 +1029,7 @@ namespace GI_Subtitles.Views
             string json = File.ReadAllText(jsonPath, Encoding.UTF8);
             var regionInfo = JsonConvert.DeserializeObject<RegionInfo>(json);
 
-            if (regionInfo == null)
-            {
-                if (showMessage)
-                    MessageBox.Show("JSON file format error", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
-                return;
-            }
+            if (regionInfo == null) throw new InvalidDataException("选区文件为空。");
 
             // 验证视频路径是否匹配（允许文件名不同，但建议相同）
             if (!string.IsNullOrEmpty(regionInfo.VideoPath) &&
@@ -999,90 +1049,53 @@ namespace GI_Subtitles.Views
                 }
                 else
                 {
-                    return; // If the video does not match during automatic loading, skip
+                    throw new InvalidDataException("选区文件对应其他视频。");
                 }
             }
 
-            // Jump to the specified time
+            var rect = ValidateRegion(regionInfo, _videoResolution);
             if (!string.IsNullOrEmpty(regionInfo.TimeCode))
             {
-                try
-                {
-                    double timeSeconds = ParseTimeString(regionInfo.TimeCode);
-                    LoadFrameAtTime(_videoPath, timeSeconds);
-                    TimeInput.Text = regionInfo.TimeCode;
-                }
-                catch
-                {
-                    // If the time parsing fails, continue to load the region
-                }
+                double seconds = ParseTimeString(regionInfo.TimeCode);
+                if (seconds < 0 || seconds >= _totalDurationSeconds)
+                    throw new InvalidDataException("选区时间超出当前视频时长。");
+                SeekPreview(seconds);
             }
-
-            // Wait for the image to load before setting the selection
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                ApplyRegionFromJson(regionInfo);
-            }), System.Windows.Threading.DispatcherPriority.Loaded);
-
-            if (showMessage)
-            {
-                MessageBox.Show($"Selection information loaded\n" +
-                               $"Time: {regionInfo.TimeCode}\n" +
-                               $"Region: {regionInfo.X}, {regionInfo.Y}, {regionInfo.Width}x{regionInfo.Height}",
-                               "Success", MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-        }
-
-        private void ApplyRegionFromJson(RegionInfo regionInfo)
-        {
-            if (regionInfo == null) return;
-
-            // Check if the video resolution matches
-            if (regionInfo.VideoWidth != _videoResolution.Width ||
-                regionInfo.VideoHeight != _videoResolution.Height)
-            {
-                var result = MessageBox.Show(
-                    $"The video resolution in the JSON ({regionInfo.VideoWidth}x{regionInfo.VideoHeight}) " +
-                    $"does not match the current video resolution ({_videoResolution.Width}x{_videoResolution.Height}).\n\n" +
-                    $"Continue applying the selection? (coordinates may be inaccurate)",
-                    "Warning", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-
-                if (result != MessageBoxResult.Yes)
-                    return;
-            }
-
-            // Update the image boundaries
             UpdateImageBounds();
-
-            // Calculate the scale ratio (from video coordinates to Canvas coordinates)
-            double scaleX = _imageBounds.Width / _videoResolution.Width;
-            double scaleY = _imageBounds.Height / _videoResolution.Height;
-
-            // Convert coordinates
-            double canvasX = _imageBounds.Left + regionInfo.X * scaleX;
-            double canvasY = _imageBounds.Top + regionInfo.Y * scaleY;
-            double canvasW = regionInfo.Width * scaleX;
-            double canvasH = regionInfo.Height * scaleY;
-
-            // Set the selection
-            Canvas.SetLeft(SelectionRect, canvasX);
-            Canvas.SetTop(SelectionRect, canvasY);
-            SelectionRect.Width = canvasW;
-            SelectionRect.Height = canvasH;
-            SelectionRect.Visibility = Visibility.Visible;
-
-            // Update the handles and status
-            UpdateHandles();
-            Confirm.IsEnabled = true;
-            Clear.IsEnabled = true;
-            ProcessVideo.IsEnabled = true;
-
-            // Update the display
-            SelectedRegion = new System.Drawing.Rectangle(regionInfo.X, regionInfo.Y, regionInfo.Width, regionInfo.Height);
-            UpdateInfoDisplay(new System.Windows.Point(canvasX, canvasY));
+            ShowRegion(rect);
+            SelectedRegion = rect;
+            Confirm.IsEnabled = Clear.IsEnabled = ProcessVideo.IsEnabled = true;
+            if (showMessage)
+                MessageBox.Show($"选区已加载：{rect}", "视频", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
-        private System.Drawing.Rectangle GetSelectedRegionInVideoSpace()
+        internal static System.Drawing.Rectangle ValidateRegion(RegionInfo region, System.Drawing.Size size)
+        {
+            if (region.VideoWidth != size.Width || region.VideoHeight != size.Height)
+                throw new InvalidDataException($"选区分辨率 {region.VideoWidth}×{region.VideoHeight} 与视频 {size.Width}×{size.Height} 不一致，请重新框选。");
+            if (region.X < 0 || region.Y < 0 || region.Width <= 0 || region.Height <= 0 ||
+                region.Width > size.Width - region.X || region.Height > size.Height - region.Y)
+                throw new InvalidDataException("选区越界或为空，请重新框选。");
+            return new System.Drawing.Rectangle(region.X, region.Y, region.Width, region.Height);
+        }
+
+        private void ShowRegion(System.Drawing.Rectangle region)
+        {
+            double sx = _imageBounds.Width / _videoResolution.Width;
+            double sy = _imageBounds.Height / _videoResolution.Height;
+            double x = _imageBounds.Left + region.X * sx;
+            double y = _imageBounds.Top + region.Y * sy;
+            Canvas.SetLeft(SelectionRect, x);
+            Canvas.SetTop(SelectionRect, y);
+            SelectionRect.Width = region.Width * sx;
+            SelectionRect.Height = region.Height * sy;
+            SelectionRect.Visibility = Visibility.Visible;
+            UpdateHandles();
+            Confirm.IsEnabled = Clear.IsEnabled = true;
+            if (sx > 0 && sy > 0) UpdateInfoDisplay(new System.Windows.Point(x, y));
+        }
+
+        internal System.Drawing.Rectangle GetSelectedRegionInVideoSpace()
         {
             if (SelectionRect.Visibility != Visibility.Visible)
                 return new System.Drawing.Rectangle();
@@ -1091,6 +1104,7 @@ namespace GI_Subtitles.Views
             if (_imageBounds.Width <= 0 || _imageBounds.Height <= 0)
             {
                 UpdateImageBounds();
+                if (_imageBounds.Width <= 0 || _imageBounds.Height <= 0) return System.Drawing.Rectangle.Empty;
             }
 
             // Calculate the scale ratio
@@ -1170,7 +1184,7 @@ namespace GI_Subtitles.Views
             return bitmapSource;
         }
 
-        private void ProcessVideo_Click(object sender, RoutedEventArgs e)
+        private async void ProcessVideo_Click(object sender, RoutedEventArgs e)
         {
             if (string.IsNullOrEmpty(_videoPath))
             {
@@ -1191,16 +1205,12 @@ namespace GI_Subtitles.Views
                 return;
             }
 
-            // Get the setting parameters
-            int detectionFps = 5;
-            int minDurationMs = 200;
-            if (int.TryParse(DetectionFpsInput.Text, out int fps))
+            if (!int.TryParse(DetectionFpsInput.Text, out int detectionFps) || detectionFps < 1 || detectionFps > 999 ||
+                !int.TryParse(MinDurationMsInput.Text, out int minDurationMs) || minDurationMs < 1 || minDurationMs > 5000)
             {
-                detectionFps = Math.Max(1, Math.Min(999, fps));
-            }
-            if (int.TryParse(MinDurationMsInput.Text, out int minMs))
-            {
-                minDurationMs = Math.Max(1, Math.Min(5000, minMs));
+                MessageBox.Show("检测帧率须为 1–999 的整数，最短时长须为 1–5000 毫秒的整数。", "视频",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
             }
 
             // Get the processing range
@@ -1212,6 +1222,9 @@ namespace GI_Subtitles.Views
             string originSrtPath = System.IO.Path.Combine(videoDir, $"{videoName}_origin.srt");
             string officialSrtPath = System.IO.Path.Combine(videoDir, $"{videoName}_official.srt");
 
+            var path = _videoPath;
+            var region = SelectedRegion;
+            var matcher = _matcher;
             // Clear the previous subtitle list
             Subtitles.Clear();
             _currentSrtEntries.Clear();
@@ -1220,133 +1233,85 @@ namespace GI_Subtitles.Views
             ProcessVideo.IsEnabled = false;
             ProgressPanel.Visibility = Visibility.Visible;
             ProgressBar.Value = 0;
-            ProgressStatusText.Text = "Processing...";
+            ProgressStatusText.Text = "处理中...";
+            ProgressStatusText.ToolTip = null;
             ExportSrtButton.Visibility = Visibility.Collapsed;
 
-            // Run in the background thread (to avoid blocking the UI)
-            Task.Run(() =>
+            bool completed = false;
+            using var processing = new CancellationTokenSource();
+            _processing = processing;
+            RegionControls.IsEnabled = PreviewBorder.IsEnabled = AllowDrop = false;
+            SubtitleListBox.IsEnabled = AddToSubtitleButton.IsEnabled = false;
+            try
             {
-                try
+                using var generator = new VideoProcessor(path, region, detectionFps, minDurationMs, limitToFirstMinute);
+                // Capture the UI synchronization context so additions arrive in scan order.
+                var progress = new Progress<ProgressInfo>(info =>
                 {
-                    var generator = new VideoProcessor(
-                        _videoPath,
-                        SelectedRegion,
-                        detectionFps: detectionFps,
-                        minDurationMs: minDurationMs,
-                        limitToFirstMinute: limitToFirstMinute
-                    );
-
-                    var progress = new Progress<ProgressInfo>(info =>
-                    {
-                        Dispatcher.Invoke(() =>
-                        {
-                            // Update the progress
-                            if (info.TotalTime > 0)
-                            {
-                                double progressPercent = (info.CurrentTime / info.TotalTime) * 100;
-                                ProgressBar.Value = Math.Min(100, Math.Max(0, progressPercent));
-                            }
-
-                            // Update the speed display
-                            ProgressSpeedText.Text = $"[x{info.SpeedRatio:F1}]";
-                            if (info.SpeedRatio > 1)
-                                ProgressSpeedText.Foreground = new SolidColorBrush(Colors.Green);
-                            else
-                                ProgressSpeedText.Foreground = new SolidColorBrush(Colors.Red);
-
-                            // Update the time display
-                            var currentSpan = TimeSpan.FromSeconds(info.CurrentTime);
-                            var totalSpan = TimeSpan.FromSeconds(info.TotalTime);
-                            ProgressCurrentTimeText.Text = FormatTimeSpan(currentSpan);
-                            ProgressTotalTimeText.Text = FormatTimeSpan(totalSpan);
-
-                            if (info.LatestSubtitle != null)
-                            {
-                                UpsertMatchedSubtitle(info.LatestSubtitle);
-                            }
-
-                        });
-                    });
-
-                    var rawEntries = generator.GenerateSrt(engine, originSrtPath, progress);
-                    var matchedEntries = rawEntries
-                        .Where(entry => entry != null && ContainsValidLanguage(entry.Text))
-                        .Select(CreateMatchedSubtitle)
-                        .ToList();
-
-                    WriteSrtFile(originSrtPath, matchedEntries, officialTrack: false);
-                    WriteSrtFile(officialSrtPath, matchedEntries, officialTrack: true);
-
-                    Dispatcher.Invoke(() =>
-                    {
-                        _currentSrtEntries.Clear();
-                        _currentSrtEntries.AddRange(matchedEntries);
-                        RefreshSubtitleList();
-
-                        ProgressStatusText.Text = $"处理完成（{matchedEntries.Count} 条）";
-                        ProgressBar.Value = 100;
-                        ProgressSpeedText.Foreground = new SolidColorBrush(Colors.Green);
-                        ExportSrtButton.Visibility = matchedEntries.Count > 0
-                            ? Visibility.Visible
-                            : Visibility.Collapsed;
-                        ProcessVideo.IsEnabled = true;
-                    });
-
-                    Logger.Log.Info(
-                        $"Subtitles generated successfully!\nOrigin: {originSrtPath}\nOfficial: {officialSrtPath}\nSubtitle count: {Subtitles.Count}");
-                }
-                catch (Exception ex)
-                {
-                    Logger.Log.Error($"Processing failed: {ex.Message}");
-                    Dispatcher.Invoke(() =>
-                    {
-                        ProgressStatusText.Text = "处理失败";
-                        ProcessVideo.IsEnabled = true;
-                        MessageBox.Show($"视频处理失败：{ex.Message}", "错误",
-                            MessageBoxButton.OK, MessageBoxImage.Error);
-                    });
-                }
-            });
+                    if (completed || processing.IsCancellationRequested) return;
+                    ProgressBar.Value = Math.Min(100, info.CurrentTime / info.TotalTime * 100);
+                    ProgressSpeedText.Text = $"[x{info.SpeedRatio:F1}]";
+                    ProgressSpeedText.Foreground = info.SpeedRatio > 1 ? System.Windows.Media.Brushes.Green : System.Windows.Media.Brushes.Red;
+                    ProgressCurrentTimeText.Text = FormatTimeSpan(TimeSpan.FromSeconds(info.CurrentTime));
+                    ProgressTotalTimeText.Text = FormatTimeSpan(TimeSpan.FromSeconds(info.TotalTime));
+                    if (info.LatestSubtitle != null) UpsertMatchedSubtitle(info.LatestSubtitle);
+                });
+                var entries = await Task.Run(() => generator.GenerateSrt(engine, originSrtPath,
+                    progress, matcher, officialSrtPath, processing.Token));
+                if (processing.IsCancellationRequested) return;
+                _currentSrtEntries.Clear();
+                _currentSrtEntries.AddRange(entries);
+                RefreshSubtitleList();
+                int matched = entries.Count(x => !string.IsNullOrWhiteSpace(x.OfficialText));
+                ProgressStatusText.Text = entries.Count == 0 ? "未识别到字幕，未写入文件"
+                    : matched == 0 ? $"仅导出原文 {entries.Count} 条，官方字幕未更新"
+                    : $"完成 {entries.Count} 条，官方匹配 {matched} 条";
+                string detail = entries.Count == 0 ? "请检查识别区域和最短时长。"
+                    : matched == 0 ? $"原文已写入 {originSrtPath}。请检查游戏和语言包。"
+                    : $"{originSrtPath}\n{officialSrtPath}";
+                ProgressStatusText.ToolTip = $"{detail}\n{generator.Statistics}";
+                ProgressBar.Value = 100;
+                ExportSrtButton.Visibility = entries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                Logger.Log.Info($"视频处理完成，{ProgressStatusText.Text}。{detail}");
+            }
+            catch (OperationCanceledException) when (processing.IsCancellationRequested)
+            {
+                Logger.Log.Info("已取消视频字幕提取。");
+            }
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                completed = true;
+                Subtitles.Clear();
+                _currentSrtEntries.Clear();
+                ProgressStatusText.Text = "处理失败";
+                MessageBox.Show($"视频处理失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            finally
+            {
+                completed = true;
+                RegionControls.IsEnabled = PreviewBorder.IsEnabled = AllowDrop = true;
+                SubtitleListBox.IsEnabled = AddToSubtitleButton.IsEnabled = true;
+                ProcessVideo.IsEnabled = !SelectedRegion.IsEmpty;
+                _processing = null;
+                if (processing.IsCancellationRequested) Close();
+            }
         }
 
-        private void UpsertMatchedSubtitle(SrtEntry source)
+        private void UpsertMatchedSubtitle(SrtEntry matched)
         {
-            if (source == null || !ContainsValidLanguage(source.Text))
+            int index = matched.Index - 1;
+            if (index == _currentSrtEntries.Count)
             {
-                return;
-            }
-
-            SrtEntry matched = CreateMatchedSubtitle(source);
-            int index = _currentSrtEntries.FindIndex(entry => entry.Index == matched.Index);
-
-            if (index >= 0)
-            {
-                _currentSrtEntries[index] = matched;
+                _currentSrtEntries.Add(matched);
+                Subtitles.Add(ToSubtitleItem(matched));
             }
             else
             {
-                _currentSrtEntries.Add(matched);
-                _currentSrtEntries.Sort((left, right) => left.Index.CompareTo(right.Index));
+                _currentSrtEntries[index] = matched;
+                Subtitles[index] = ToSubtitleItem(matched);
             }
-
-            RefreshSubtitleList();
-        }
-
-        private SrtEntry CreateMatchedSubtitle(SrtEntry source)
-        {
-            string key;
-            MatchResult match = _matcher.FindMatchWithHeaderSeparated(source.Text, out key);
-            string officialText = JoinSubtitleParts(match.MatchedHeader, match.MatchedContent);
-
-            return new SrtEntry
-            {
-                Index = source.Index,
-                StartTime = source.StartTime,
-                EndTime = source.EndTime,
-                Text = source.Text,
-                OfficialText = officialText,
-                MatchKey = officialText
-            };
+            SubtitleListBox.ScrollIntoView(Subtitles[index]);
         }
 
         private static string JoinSubtitleParts(string header, string content)
@@ -1357,21 +1322,24 @@ namespace GI_Subtitles.Views
             return string.Join("\n", parts);
         }
 
+        private SubtitleItem ToSubtitleItem(SrtEntry entry) =>
+            new SubtitleItem
+            {
+                TimeRange = $"{FormatTimeSpan(entry.StartTime)} --> {FormatTimeSpan(entry.EndTime)}",
+                RecognizedText = entry.Text,
+                OfficialText = entry.OfficialText,
+                MatchKey = entry.MatchKey,
+                Lines = new List<string> { entry.Text, entry.OfficialText },
+                StartTimeSeconds = entry.StartTime.TotalSeconds,
+                EndTimeSeconds = entry.EndTime.TotalSeconds
+            };
+
         private void RefreshSubtitleList()
         {
             Subtitles.Clear();
             foreach (var entry in _currentSrtEntries)
             {
-                Subtitles.Add(new SubtitleItem
-                {
-                    TimeRange = $"{FormatTimeSpan(entry.StartTime)} --> {FormatTimeSpan(entry.EndTime)}",
-                    RecognizedText = entry.Text,
-                    OfficialText = entry.OfficialText,
-                    MatchKey = entry.MatchKey,
-                    Lines = new List<string> { entry.Text, entry.OfficialText },
-                    StartTimeSeconds = entry.StartTime.TotalSeconds,
-                    EndTimeSeconds = entry.EndTime.TotalSeconds
-                });
+                Subtitles.Add(ToSubtitleItem(entry));
             }
 
             if (SubtitleListBox.Items.Count > 0)
@@ -1384,7 +1352,7 @@ namespace GI_Subtitles.Views
         {
             if (span.TotalHours >= 1)
             {
-                return $"{span.Hours:D2}:{span.Minutes:D2}:{span.Seconds:D2}";
+                return $"{(long)span.TotalHours:D2}:{span.Minutes:D2}:{span.Seconds:D2}";
             }
             else
             {
@@ -1416,8 +1384,8 @@ namespace GI_Subtitles.Views
 
             if (SubtitleListBox.SelectedItem is SubtitleItem item && !string.IsNullOrEmpty(_videoPath))
             {
-                // Jump to the subtitle end time (because the start time may not have fully displayed the subtitle)
-                LoadFrameAtTime(_videoPath, item.EndTimeSeconds);
+                // End is exclusive. Stay inside the subtitle, near its complete text.
+                LoadFrameAtTime(Math.Max(item.StartTimeSeconds, item.EndTimeSeconds - 1.0 / _videoFps));
             }
         }
 
@@ -1530,39 +1498,23 @@ namespace GI_Subtitles.Views
                 // Show the selection
                 if (SelectedRegion.Width > 0 && SelectedRegion.Height > 0)
                 {
-                    // If there is already a selection, show it
                     UpdateImageBounds();
-                    var scaleX = _imageBounds.Width / _videoResolution.Width;
-                    var scaleY = _imageBounds.Height / _videoResolution.Height;
-                    var canvasX = _imageBounds.Left + SelectedRegion.X * scaleX;
-                    var canvasY = _imageBounds.Top + SelectedRegion.Y * scaleY;
-                    var canvasW = SelectedRegion.Width * scaleX;
-                    var canvasH = SelectedRegion.Height * scaleY;
-
-                    Canvas.SetLeft(SelectionRect, canvasX);
-                    Canvas.SetTop(SelectionRect, canvasY);
-                    SelectionRect.Width = canvasW;
-                    SelectionRect.Height = canvasH;
-                    SelectionRect.Visibility = Visibility.Visible;
-                    UpdateHandles();
+                    ShowRegion(SelectedRegion);
                 }
                 else if (SelectionRect.Visibility == Visibility.Collapsed)
                 {
                     // If there is no selection, prompt the user
                     MessageBox.Show("Please select a region first", "Information", MessageBoxButton.OK, MessageBoxImage.Information);
                     _keepSelectionVisible = false;
-                    ToggleSelectionButton.Content = "Show selection";
+                    ToggleSelectionButton.Content = "显示选区";
                     return;
                 }
-                ToggleSelectionButton.Content = "Hide selection";
+                ToggleSelectionButton.Content = "隐藏选区";
             }
             else
             {
-                // Hide the selection
-                SelectionRect.Visibility = Visibility.Collapsed;
-                UpdateHandles();
-                InfoBorder.Visibility = Visibility.Collapsed;
-                ToggleSelectionButton.Content = "Show selection";
+                HideSelection();
+                ToggleSelectionButton.Content = "显示选区";
             }
         }
 
@@ -1592,9 +1544,11 @@ namespace GI_Subtitles.Views
                     string originPath = System.IO.Path.Combine(selectedDirectory, baseName + "_origin.srt");
                     string officialPath = System.IO.Path.Combine(selectedDirectory, baseName + "_official.srt");
 
-                    WriteSrtFile(originPath, _currentSrtEntries, officialTrack: false);
-                    WriteSrtFile(officialPath, _currentSrtEntries, officialTrack: true);
-                    MessageBox.Show($"字幕已分别导出：\n{originPath}\n{officialPath}", "Success",
+                    VideoProcessor.WriteTracks(originPath, officialPath, _currentSrtEntries);
+                    string result = _currentSrtEntries.Any(entry => !string.IsNullOrWhiteSpace(entry.OfficialText))
+                        ? $"字幕已分别导出：\n{originPath}\n{officialPath}"
+                        : $"原文已导出：\n{originPath}\n没有匹配到官方字幕，官方字幕文件未更新。请检查游戏和语言包。";
+                    MessageBox.Show(result, "字幕导出",
                         MessageBoxButton.OK, MessageBoxImage.Information);
                 }
                 catch (Exception ex)
@@ -1604,154 +1558,16 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void WriteSrtFile(string path, List<SrtEntry> entries, bool officialTrack)
-        {
-            using var writer = new StreamWriter(path, false, Encoding.UTF8);
-            int outputIndex = 1;
-            foreach (var entry in entries)
-            {
-                string text = officialTrack ? entry.OfficialText : entry.Text;
-                if (string.IsNullOrWhiteSpace(text))
-                {
-                    continue;
-                }
-
-                writer.WriteLine(outputIndex++);
-                writer.WriteLine($"{entry.StartTime:hh\\:mm\\:ss\\,fff} --> {entry.EndTime:hh\\:mm\\:ss\\,fff}");
-                writer.WriteLine(text);
-                writer.WriteLine();
-            }
-        }
-
         private void StartOcrProcessing()
         {
             // Keep this method for backward compatibility, but actually use ProcessVideo_Click
             ProcessVideo_Click(null, null);
         }
 
-        // Check if the text contains Chinese, Japanese or English
-        private bool ContainsValidLanguage(string text)
-        {
-            if (string.IsNullOrWhiteSpace(text))
-                return false;
-
-            bool hasChinese = false;
-            bool hasJapanese = false;
-            bool hasEnglish = false;
-
-            foreach (char c in text)
-            {
-                // Check Chinese (CJK unified Han characters)
-                if (c >= 0x4E00 && c <= 0x9FFF)
-                {
-                    hasChinese = true;
-                }
-                // Check Japanese hiragana
-                else if (c >= 0x3040 && c <= 0x309F)
-                {
-                    hasJapanese = true;
-                }
-                // Check Japanese katakana
-                else if (c >= 0x30A0 && c <= 0x30FF)
-                {
-                    hasJapanese = true;
-                }
-                // Check English
-                else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
-                {
-                    hasEnglish = true;
-                }
-            }
-
-            return hasChinese || hasJapanese || hasEnglish;
-        }
-
-        // Improved similarity calculation: check if the text contains or overlaps significantly
-        private bool IsTextSimilar(string text1, string text2, double threshold = 0.8)
-        {
-            if (string.IsNullOrEmpty(text1) || string.IsNullOrEmpty(text2))
-                return false;
-
-            // 1. Completely the same
-            if (text1 == text2)
-                return true;
-
-            // 2. Check if one contains the other (handle prefix/suffix cases)
-            if (text1.Contains(text2) || text2.Contains(text1))
-            {
-                return true;
-            }
-
-            // 3. Use the edit distance to calculate the similarity
-            var similarity = CalculateLevenshteinSimilarity(text1, text2);
-            return similarity >= threshold;
-        }
-
-        // Subtitle merging logic copied from VideoProcessor
-        private SrtEntry AddOrMergeSubtitle(List<SrtEntry> entries, string text, double start, double end)
-        {
-            // Filter: if the subtitle does not contain English, Chinese or Japanese, filter it out
-            if (!ContainsValidLanguage(text))
-            {
-                // Return null means it is filtered out, not added to the list
-                return null;
-            }
-
-            if (entries.Count > 0)
-            {
-                var last = entries[entries.Count - 1];
-
-                // 1. The text is completely the same, merge
-                if (last.Text == text)
-                {
-                    last.EndTime = TimeSpan.FromSeconds(end);
-                    return last;
-                }
-
-                // 2. The text similarity is high, and the time overlaps or is adjacent, merge
-                double gap = start - last.EndTime.TotalSeconds;
-                if (gap < 2.0 && IsTextSimilar(last.Text, text, 0.8))
-                {
-                    // Similar merge, take the longer one
-                    if (text.Length > last.Text.Length) last.Text = text;
-                    last.EndTime = TimeSpan.FromSeconds(end);
-                    return last;
-                }
-            }
-
-            var newEntry = new SrtEntry
-            {
-                Index = entries.Count + 1,
-                StartTime = TimeSpan.FromSeconds(start),
-                EndTime = TimeSpan.FromSeconds(end),
-                Text = text
-            };
-            entries.Add(newEntry);
-            return newEntry;
-        }
-
-        private double CalculateLevenshteinSimilarity(string s1, string s2)
-        {
-            if (string.IsNullOrEmpty(s1) || string.IsNullOrEmpty(s2)) return 0;
-            int len1 = s1.Length;
-            int len2 = s2.Length;
-            var d = new int[len1 + 1, len2 + 1];
-            for (int i = 0; i <= len1; i++) d[i, 0] = i;
-            for (int j = 0; j <= len2; j++) d[0, j] = j;
-            for (int i = 1; i <= len1; i++)
-            {
-                for (int j = 1; j <= len2; j++)
-                {
-                    int cost = (s1[i - 1] == s2[j - 1]) ? 0 : 1;
-                    d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1), d[i - 1, j - 1] + cost);
-                }
-            }
-            return 1.0 - (double)d[len1, len2] / Math.Max(len1, len2);
-        }
-
         private void ManualMatchButton_Click(object sender, RoutedEventArgs e)
         {
             string input = ManualInputTextBox.Text?.Trim();
+            ManualMatchResultTextBox.Clear();
             ManualOutputTextBox.Text = string.Empty;
 
             if (string.IsNullOrEmpty(input))

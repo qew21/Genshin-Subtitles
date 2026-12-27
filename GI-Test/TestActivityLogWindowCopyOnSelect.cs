@@ -318,6 +318,58 @@ namespace GI_Test
             return null;
         }
 
+        [TestMethod]
+        public void FavoriteMenuSavesTheRightClickedRowEvenAfterGameSwitch()
+        {
+            RunOnSta(delegate
+            {
+                string path = System.IO.Path.GetTempFileName();
+                var store = new GI_Subtitles.Core.Favorites.FavoriteStore(path);
+                var session = new LiveOverlaySession(new MemoryOcrIntervalStore());
+                session.SetDialogueLanguages("CHS", "EN", "");
+                AppendRow(session, 0);
+                AppendRow(session, 1);
+                session.ApplyGame("SilverPalace");
+                var window = new ActivityLogWindow(session, store)
+                {
+                    ShowActivated = false, ShowInTaskbar = false, Left = -10000, Top = -10000,
+                    Width = 800, Height = 420
+                };
+                try
+                {
+                    window.Show();
+                    Pump(window.Dispatcher);
+                    window.UpdateLayout();
+                    window.LogList.SelectedIndex = 0;
+                    var item = (ListViewItem)window.LogList.ItemContainerGenerator.ContainerFromIndex(1);
+                    Assert.IsNotNull(item);
+                    var menu = (ContextMenu)window.FindResource("LogCopyMenu");
+                    var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                    {
+                        RoutedEvent = UIElement.PreviewMouseRightButtonDownEvent, Source = item
+                    };
+                    var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                    typeof(ActivityLogWindow).GetMethod("OnWindowPreviewMouseRightButtonDown", flags)
+                        .Invoke(window, new object[] { window, args });
+                    typeof(ActivityLogWindow).GetMethod("CopyMenu_Opened", flags)
+                        .Invoke(window, new object[] { menu, new RoutedEventArgs() });
+                    var favorite = (MenuItem)menu.Items[1];
+                    Assert.IsTrue(favorite.IsEnabled);
+                    favorite.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    var saved = store.Read();
+                    Assert.AreEqual(1, saved.Count);
+                    Assert.AreEqual("你好世界-1", saved[0].Text.Original);
+                    Assert.AreEqual("Genshin", saved[0].Text.Game);
+                    Assert.AreEqual("Favorites_Saved", session.HintResourceKey);
+                }
+                finally
+                {
+                    ForceClose(window);
+                    System.IO.File.Delete(path);
+                }
+            });
+        }
+
         private static void AppendRow(LiveOverlaySession session, int index)
         {
             MethodInfo append = typeof(LiveOverlaySession).GetMethod(

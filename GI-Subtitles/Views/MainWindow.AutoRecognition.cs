@@ -36,8 +36,8 @@ namespace GI_Subtitles.Views
 
         private string RecognitionBlockedReason()
         {
-            if (data?.engine == null) return "AutoRecognition_Engine";
-            if (!data.IsLiveMatchDataReady) return "AutoRecognition_Data";
+            if (data?.EngineLoadFailed == true) return "AutoRecognition_Engine";
+            if (data?.IsLiveMatchDataReady != true) return "AutoRecognition_Data";
             if (!_overlaySession.HasValidCapture) return "AutoRecognition_Region";
             return null;
         }
@@ -129,6 +129,7 @@ namespace GI_Subtitles.Views
                 ++_recognitionEpoch;
                 OCRTimer.Stop();
                 UITimer.Stop();
+                StopDialoguePointer();
                 if (_dragHandleDragging) FinishDragHandle(commit: false);
                 _overlaySession.StopRecognition(clearDisplay: AutomaticRecognitionEnabled);
                 if (!_isOcrRunning && !_autoRegionOcrInFlight)
@@ -150,10 +151,12 @@ namespace GI_Subtitles.Views
                 UpdateOcrSamplingInterval();
                 OCRTimer.Start();
                 UITimer.Start();
+                UpdateDialoguePointerTimer();
                 SwitchIcon("running.ico");
             }
             UpdateDebugSamplingOverlayVisibility();
             ApplyPairOverlay();
+            if (running) RaiseOverlay("start");
             UpdateDragHandle();
         }
 

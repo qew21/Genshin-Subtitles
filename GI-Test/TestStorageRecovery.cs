@@ -51,6 +51,150 @@ namespace GI_Test
         }
 
         [TestMethod]
+        [DataRow(true, "copy")]
+        [DataRow(true, "unlinked")]
+        [DataRow(true, "linked")]
+        [DataRow(true, "cleaned")]
+        [DataRow(false, "copy")]
+        [DataRow(false, "backup")]
+        [DataRow(false, "linked")]
+        [DataRow(false, "cleaned")]
+        public void ChangedDriveDuringMoveResumesWithBothGames(bool sourceMoved, string step)
+        {
+            using (var paths = new TestFolders())
+            {
+                const string other = "OtherGame";
+                string[] games = { Game, other };
+                Write(paths.Local, other, Pack, "second game");
+                // A local source is renamed to a backup. External sources
+                // instead leave a junction to detach during the switch.
+                if (step != "backup")
+                {
+                    paths.Open().Schedule(games, paths.First);
+                    paths.RestartAndResume();
+                }
+                paths.Open().Schedule(games, paths.Second);
+                if (step == "copy")
+                    Assert.Throws<OperationCanceledException>(() => paths.Open().Resume(new InterruptCopy()));
+                else
+                    Interrupt(paths, step);
+
+                string moved = ReconnectMovedRoot(paths, sourceMoved ? paths.First : paths.Second);
+                string destination = sourceMoved ? paths.Second : moved;
+                Assert.AreEqual(destination, paths.Open().Location);
+                foreach (string game in games)
+                {
+                    AssertMapping(paths.Local, destination, game);
+                    Assert.IsFalse(Directory.Exists(Path.Combine(sourceMoved ? moved : paths.First, game)));
+                }
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+                Assert.AreEqual("second game", Read(paths.Local, other));
+                Assert.IsFalse(Directory.EnumerateDirectories(paths.Local, ".old-*").Any());
+                Assert.IsFalse(Directory.EnumerateDirectories(destination, ".copy-*").Any());
+            }
+        }
+
+        [TestMethod]
+        [DataRow("linked")]
+        [DataRow("cleaned")]
+        public void SwappedDriveLettersRebindBothMarkersTogether(string phase)
+        {
+            using (var paths = new TestFolders())
+            {
+                string[] games = { Game, "SecondGame" };
+                Write(paths.Local, games[1], Pack, "other");
+                paths.Open().Schedule(games, paths.First);
+                paths.RestartAndResume().Schedule(games, paths.Second);
+                Interrupt(paths, phase);
+                string temp = paths.First + "-swap";
+                Directory.Move(paths.First, temp);
+                Directory.Move(paths.Second, paths.First);
+                Directory.Move(temp, paths.Second);
+                Assert.IsTrue(paths.Open().CanReconnect);
+                paths.Open().Reconnect(paths.First);
+                Assert.AreEqual(paths.First, paths.RestartAndResume().Location);
+                foreach (string name in games) AssertMapping(paths.Local, paths.First, name);
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+                Assert.AreEqual("other", Read(paths.Local, games[1]));
+            }
+        }
+
+        [TestMethod]
+        public void ReconnectAllowsSelectingPhysicalRootBehindAManualJunction()
+        {
+            using (var paths = new TestFolders())
+            {
+                paths.Open().Schedule(Games, paths.First);
+                var storage = paths.RestartAndResume();
+                Directory.Move(paths.First, paths.Second);
+                DirectoryJunction.Create(paths.First, paths.Second);
+                Assert.Throws<IOException>(() => storage.Validate());
+                Assert.IsTrue(storage.CanReconnect);
+                Assert.Throws<IOException>(() => storage.Reconnect(paths.First));
+                storage.Reconnect(paths.Second);
+                paths.RestartAndResume();
+                AssertMapping(paths.Local, paths.Second, Game);
+                Assert.AreEqual(paths.Second, DirectoryJunction.ReadTarget(paths.First));
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+            }
+        }
+
+        [TestMethod]
+        public void DriveChangesMidRegistrationAndAgainDuringRelink()
+        {
+            using (var paths = new TestFolders())
+            {
+                const string imported = "ImportedGame";
+                string[] games = { Game, imported, "EmptyGame" };
+                paths.Open().Schedule(Games, paths.First);
+                var storage = paths.RestartAndResume();
+                Write(paths.Local, imported, Pack, "imported pack");
+                Assert.IsTrue(storage.PrepareNewGames(games));
+                Interrupt(paths, "linked");
+                string current = ReconnectMovedRoot(paths, paths.First);
+                storage = paths.Open();
+                Assert.AreEqual(current, storage.Location);
+                foreach (string game in games) AssertMapping(paths.Local, current, game);
+                Assert.IsFalse(storage.PrepareNewGames(games));
+
+                // One junction already targets the new letter, others still
+                // point to the previous one when the drive moves again.
+                Directory.Move(current, paths.Second);
+                storage.Reconnect(paths.Second);
+                Interrupt(paths, "linked");
+                string final = ReconnectMovedRoot(paths, paths.Second);
+                Assert.AreEqual(final, paths.Open().Location);
+                foreach (string game in games) AssertMapping(paths.Local, final, game);
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+                Assert.AreEqual("imported pack", Read(paths.Local, imported));
+            }
+        }
+
+        private static string ReconnectMovedRoot(TestFolders paths, string oldRoot)
+        {
+            string moved = oldRoot + "-moved";
+            Directory.Move(oldRoot, moved);
+            Write(oldRoot, Game, Pack, "different disk");
+            Assert.Throws<IOException>(() => paths.Open().Resume(null));
+            Assert.IsTrue(paths.Open().CanReconnect);
+            Assert.Throws<IOException>(() => paths.Open().Reconnect(oldRoot));
+            Assert.IsTrue(paths.Open().CanReconnect);
+            paths.Open().Reconnect(moved);
+            paths.RestartAndResume();
+            Assert.AreEqual("different disk", Read(oldRoot, Game));
+            return moved;
+        }
+
+        private sealed class InterruptCopy : IProgress<StorageProgress>
+        {
+            public void Report(StorageProgress value)
+            {
+                if (value.CompletedBytes > 0 && value.CompletedBytes < value.TotalBytes)
+                    throw new OperationCanceledException();
+            }
+        }
+
+        [TestMethod]
         public void InterruptedGameRegistrationAndDriveReconnectKeepAllGamesMapped()
         {
             using (var paths = new TestFolders())
@@ -149,6 +293,24 @@ namespace GI_Test
                 AssertMapping(paths.Local, paths.First, Game);
                 Assert.AreEqual(Original, Read(paths.Local, Game));
                 Assert.AreEqual("another installation", Read(paths.First, "personal"));
+            }
+        }
+
+        [TestMethod]
+        public void MissingCopyTargetCanStillBeCancelledWithoutRecreatingIt()
+        {
+            using (var paths = new TestFolders())
+            {
+                paths.Open().Schedule(Games, paths.First);
+                Directory.Move(paths.First, paths.Second);
+                var storage = paths.Open();
+                Assert.IsTrue(storage.CanReconnect);
+                Assert.IsTrue(storage.CanCancel);
+                storage.CancelBeforeSwitch();
+                paths.Open().Validate();
+                Assert.IsFalse(paths.Open().HasPending);
+                Assert.IsFalse(Directory.Exists(paths.First));
+                Assert.AreEqual(Original, Read(paths.Local, Game));
             }
         }
 

@@ -118,6 +118,117 @@ namespace GI_Test
         }
 
         [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void ScheduledDestinationCannotBeReplacedByAnEmptyFolderAtTheSamePath(bool interruptedCopy)
+        {
+            using (var paths = new TestFolders())
+            {
+                // Two files guarantee a progress notification before the last byte.
+                Write(paths.Local, Game, "extra.txt", "more data");
+                paths.Open().Schedule(Games, paths.First);
+                string marker = Directory.EnumerateDirectories(paths.First, ".gi-storage-*").Single();
+                var state = GameStorageState.Load(Path.Combine(paths.Local, ".game-storage.json"));
+                Assert.AreEqual(state.Pending.Destination.Marker, marker);
+                Assert.AreEqual(marker, Directory.EnumerateFileSystemEntries(paths.First).Single());
+                if (interruptedCopy)
+                {
+                    var stop = new StopAfterBlock();
+                    Assert.Throws<IOException>(() => paths.Open().Resume(stop));
+                    Assert.IsTrue(stop.Interrupted);
+                }
+
+                // Simulate a replacement drive taking the original drive letter.
+                Directory.Move(paths.First, paths.Second);
+                Directory.CreateDirectory(paths.First);
+                Assert.Throws<IOException>(() => paths.Open().Resume(null));
+                Assert.IsTrue(paths.Open().CanCancel);
+                Assert.IsTrue(paths.Open().IsDefault);
+                Assert.IsFalse(Directory.EnumerateFileSystemEntries(paths.First).Any());
+                Assert.IsNull(DirectoryJunction.ReadTarget(paths.GamePath));
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+                Assert.AreEqual("more data", File.ReadAllText(Path.Combine(paths.GamePath, "extra.txt")));
+
+                Directory.Delete(paths.First, recursive: false);
+                Directory.Move(paths.Second, paths.First);
+                Assert.AreEqual(paths.First, paths.RestartAndResume().Location);
+                Assert.AreEqual(marker, Directory.EnumerateDirectories(paths.First, ".gi-storage-*").Single());
+                AssertMapping(paths.Local, paths.First, Game);
+                Assert.AreEqual(Original, Read(paths.First, Game));
+                Assert.AreEqual("more data", File.ReadAllText(Path.Combine(paths.First, Game, "extra.txt")));
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void FailedFirstScheduleLeavesNoPendingMoveOrDestinationMarkerAndCanRetry(bool occupiedGuard)
+        {
+            using (var paths = new TestFolders())
+            {
+                string journal = Path.Combine(paths.Local, ".game-storage.json");
+                string guard = journal + ".active";
+                Directory.CreateDirectory(paths.First);
+                if (occupiedGuard) File.WriteAllText(guard, "unrelated");
+                else new GameStorageState().Save(journal);
+
+                // Allow reading the existing default record but deny atomic replacement.
+                using (occupiedGuard ? null : File.Open(journal, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Assert.Throws<IOException>(() => paths.Open().Schedule(Games, paths.First));
+                }
+                if (occupiedGuard)
+                {
+                    Assert.AreEqual("unrelated", File.ReadAllText(guard));
+                    File.Delete(guard);
+                }
+                Assert.IsFalse(paths.Open().HasPending);
+                Assert.IsTrue(paths.Open().IsDefault);
+                Assert.IsFalse(Directory.EnumerateFiles(paths.Local, ".game-storage.json.*.tmp").Any());
+                Assert.IsFalse(Directory.EnumerateFileSystemEntries(paths.First).Any());
+                Assert.IsNull(DirectoryJunction.ReadTarget(paths.GamePath));
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+
+                paths.Open().Schedule(Games, paths.First);
+                Assert.AreEqual(paths.First, paths.RestartAndResume().Location);
+                AssertMapping(paths.Local, paths.First, Game);
+                Assert.AreEqual(Original, Read(paths.First, Game));
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void LockedObsoleteMarkerCannotInvalidateTheCommittedMove(bool returningHome)
+        {
+            using (var paths = new TestFolders())
+            {
+                paths.Open().Schedule(Games, paths.First);
+                var storage = paths.RestartAndResume();
+                string oldMarker = Directory.EnumerateDirectories(paths.First, ".gi-storage-*").Single();
+                storage.Schedule(Games, returningHome ? null : paths.Second);
+                if (!returningHome)
+                {
+                    string newMarker = Directory.EnumerateDirectories(paths.Second, ".gi-storage-*").Single();
+                    Assert.AreNotEqual(Path.GetFileName(oldMarker), Path.GetFileName(newMarker));
+                }
+                using (DirectoryJunction.HoldDirectory(oldMarker))
+                {
+                    storage = paths.RestartAndResume();
+                    Assert.IsTrue(Directory.Exists(oldMarker));
+                    Assert.AreEqual(returningHome ? paths.Local : paths.Second, storage.Location);
+                    Assert.AreEqual(returningHome, storage.IsDefault);
+                    if (returningHome) Assert.IsNull(DirectoryJunction.ReadTarget(paths.GamePath));
+                    else AssertMapping(paths.Local, paths.Second, Game);
+                    Assert.AreEqual(Original, Read(paths.Local, Game));
+                    Assert.IsFalse(Directory.Exists(Path.Combine(paths.First, Game)));
+                }
+                paths.Open().Validate();
+                Assert.IsFalse(paths.Open().HasPending);
+            }
+        }
+
+        [TestMethod]
         public void DisconnectedDriveNeverRecreatesLocalDataAndOnlyItsOwnStoreCanReconnect()
         {
             using (var paths = new TestFolders())

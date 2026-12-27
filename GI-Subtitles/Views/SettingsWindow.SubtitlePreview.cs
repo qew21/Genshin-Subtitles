@@ -60,8 +60,8 @@ namespace GI_Subtitles.Views
                 return;
             }
             SubtitlePreviewViewbox.Visibility = Visibility.Visible;
-            double dpi = _mainWindow.SubtitleDisplayScale(region.Rect);
-            double width = region.Rect.Width / dpi, height = region.Rect.Height / dpi;
+            var canvasRect = _mainWindow.SubtitleCanvasRect(region.Rect);
+            double width = canvasRect.Width, height = canvasRect.Height;
             SubtitlePreviewFrame.Width = width;
             SubtitlePreviewFrame.Height = height;
             SubtitleStylePreview.Text = SubtitlePreviewInput.Text;

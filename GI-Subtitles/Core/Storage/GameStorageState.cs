@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
+using GI_Subtitles.Common;
 
 namespace GI_Subtitles.Core.Storage
 {
@@ -61,20 +62,66 @@ namespace GI_Subtitles.Core.Storage
         {
             Active.Validate();
             Pending?.Validate(Active);
-            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            byte[] data = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(this, Formatting.Indented));
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            bool guarded = Pending != null || !Active.Local;
+            bool exists = File.Exists(path);
+            if (guarded)
             {
-                stream.Write(data, 0, data.Length);
-                stream.Flush(true);
+                // A crash during the first reservation must leave either a
+                // genuine first run or a readable, idle local record. Never
+                // publish a pending job and then fail to create its guard.
+                if (!exists)
+                {
+                    if (!Active.Local || Pending?.Phase != MovePhase.Copy || Directory.Exists(path + ".active"))
+                        throw new IOException($"Missing storage journal: {path}");
+                    new GameStorageState().Publish(path, replace: false);
+                    exists = true;
+                }
+                RequireJournal(path);
             }
-            if (File.Exists(path)) File.Replace(temp, path, null);
-            else File.Move(temp, path);
-            if (Pending != null || !Active.Local) RequireJournal(path);
-            else if (Directory.Exists(path + ".active")) Directory.Delete(path + ".active", false);
+            Publish(path, exists);
+            if (!guarded) RemoveMarker(path + ".active");
         }
 
-        internal static void RequireJournal(string path) => Directory.CreateDirectory(path + ".active");
+        private void Publish(string path, bool replace)
+        {
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            byte[] data = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(this, Formatting.Indented));
+            try
+            {
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(data, 0, data.Length);
+                    stream.Flush(true);
+                }
+                if (replace) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+            }
+            catch
+            {
+                try { File.Delete(temp); }
+                catch (Exception ex) { Logger.Log.Warn($"Cannot remove uncommitted journal {temp}", ex); }
+                throw;
+            }
+        }
+
+        internal static void RequireJournal(string path)
+        {
+            Directory.CreateDirectory(path + ".active");
+            StoragePaths.Physical(path + ".active");
+        }
+
+        internal static void RemoveMarker(string marker)
+        {
+            // The commit point is the journal replacement. Never report a
+            // committed operation as failed because an empty marker was locked.
+            try
+            {
+                if (!Directory.Exists(marker)) return;
+                StoragePaths.Physical(marker);
+                Directory.Delete(marker, recursive: false);
+            }
+            catch (Exception ex) { Logger.Log.Warn($"Could not remove obsolete storage marker {marker}", ex); }
+        }
     }
 
     [JsonObject(ItemRequired = Required.Always)]

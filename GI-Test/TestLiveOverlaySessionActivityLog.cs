@@ -9,6 +9,29 @@ namespace GI_Test
     public class TestLiveOverlaySessionActivityLog
     {
         [TestMethod]
+        public void FavoriteCapturesMatchedDialogueAndRetainsTheOriginalContext()
+        {
+            var session = CreateSessionWithPairs(1);
+            session.SetDialogueLanguages("CHS", "EN", "JP");
+            Assert.IsNull(session.LatestDialogue);
+            session.ApplyPairResult(0, false, "Hello\nこんにちは", "", "你妤", "你好", false, force: true);
+            var row = session.ActivityLog[0];
+            Assert.AreSame(row.FavoriteText, session.LatestDialogue);
+            Assert.AreEqual("你好", row.FavoriteText.Original);
+            Assert.AreEqual("Hello\nこんにちは", row.FavoriteText.Translation);
+            Assert.AreEqual("EN + JP", row.FavoriteText.Target);
+            session.ApplyPairResult(0, false, "bad", "", "bad", "bad", true, force: true);
+            Assert.IsNull(session.ActivityLog[1].FavoriteText);
+            Assert.AreSame(row.FavoriteText, session.LatestDialogue);
+            session.SetDialogueLanguages("CHS", "JP", "");
+            Assert.IsNull(session.LatestDialogue);
+            session.ApplyPairResult(0, false, "別", "", "另", "另", false, force: true);
+            session.ApplyGame("SilverPalace");
+            Assert.IsNull(session.LatestDialogue);
+            Assert.AreEqual("Genshin", row.FavoriteText.Game);
+        }
+
+        [TestMethod]
         public void NewSession_HasNoActivityLogRows()
         {
             LiveOverlaySession session = CreateSession();

@@ -12,7 +12,9 @@ namespace GI_Subtitles.Services.Translation
     public sealed class TextSearchLookup
     {
         private static readonly object CacheLock = new object();
-        private static readonly object LoadLock = new object();
+        // Search, live matching and pack installation share the derived maps
+        // on disk. All three acquire this gate on a worker thread.
+        internal static readonly object LoadLock = new object();
         internal static bool IsLoading
         {
             get
@@ -35,7 +37,7 @@ namespace GI_Subtitles.Services.Translation
             }
 
             _dataDirectory = Path.GetFullPath(dataDirectory);
-            _storage = new GameDataStorage(_dataDirectory);
+            _storage = GameDataStorage.ForRoot(_dataDirectory);
         }
 
         public BilingualTextSearchMatcher LoadMatcher(string game, string sourceLanguage, string targetLanguage)
@@ -43,6 +45,7 @@ namespace GI_Subtitles.Services.Translation
             lock (LoadLock)
             {
                 SearchFiles files = GetFiles(game, sourceLanguage, targetLanguage);
+                using var guard = _storage.HoldForDownload(game);
                 lock (CacheLock)
                 {
                     if (TryGetCachedMatcher(files, out BilingualTextSearchMatcher existing)) return existing;

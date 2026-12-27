@@ -6,6 +6,7 @@
         xmlns:local="clr-namespace:GI_Subtitles.Views"
         mc:Ignorable="d"
         WindowStyle="None"
+        ResizeMode="NoResize"
         Height="20"
         ShowInTaskbar="False"
         Topmost="True"

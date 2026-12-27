@@ -13,6 +13,9 @@ namespace GI_Subtitles.Core.Storage
         internal static readonly GameDataStorage Current = new GameDataStorage(
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GI-Subtitles"));
 
+        internal static GameDataStorage ForRoot(string root) =>
+            Equal(Path.GetFullPath(root).TrimEnd('\\'), Current._root) ? Current : new GameDataStorage(root);
+
         private readonly string _root;
         private readonly string _file;
         private readonly object _gate = new object();
@@ -34,13 +37,22 @@ namespace GI_Subtitles.Core.Storage
         internal bool IsDefault => Read().Active.Local;
         internal bool HasPending => Read().Pending != null;
         internal bool CanCancel => Read().Pending is { Kind: MoveKind.Move, Phase: MovePhase.Copy };
-        internal bool CanReconnect
+        internal bool CanReconnect => MissingRoots(Read()).Any();
+
+        private bool RootAvailable(StorageRoot root)
         {
-            get
-            {
-                var state = Read();
-                return state.Pending == null && !state.Active.Local && !Directory.Exists(state.Active.Marker);
-            }
+            try { RequireRoot(root); return true; }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return false; }
+        }
+
+        private IEnumerable<StorageRoot> MissingRoots(GameStorageState state)
+        {
+            // Relink only needs the *new* path. Add shares one root with Active.
+            var pending = state.Pending;
+            if (pending?.Kind != MoveKind.Relink && !RootAvailable(state.Active))
+                yield return state.Active;
+            if (pending != null && pending.Kind != MoveKind.Add && !RootAvailable(pending.Destination))
+                yield return pending.Destination;
         }
         internal string PendingLocation => Folder(Read().Pending.Destination);
 
@@ -176,9 +188,26 @@ namespace GI_Subtitles.Core.Storage
                 CheckActive(state, false);
                 Describe(state.Active, games, destination, out StorageMove move);
                 if (move == null) throw new IOException("The selected location is already in use.");
-                if (!move.Destination.Local) ProbeDestination(move.Destination.Path);
+                var target = move.Destination;
+                if (!target.Local)
+                {
+                    ProbeDestination(target.Path);
+                    Physical(target.Path);
+                    if (Directory.EnumerateFileSystemEntries(target.Path).Any())
+                        throw new IOException($"Storage folder is no longer empty: {target.Path}");
+                    Directory.CreateDirectory(target.Marker);
+                }
                 state.Pending = move;
-                state.Save(_file);
+                try
+                {
+                    RequireRoot(target);
+                    state.Save(_file);
+                }
+                catch
+                {
+                    if (!target.Local) GameStorageState.RemoveMarker(target.Marker);
+                    throw;
+                }
             }
         }
 
@@ -197,8 +226,9 @@ namespace GI_Subtitles.Core.Storage
                     RequireSeparate(_root, to);
                     RequireSeparate(from, to);
                     Physical(to, allowMissing: true);
-                    if (Directory.Exists(to) && Directory.EnumerateFileSystemEntries(to).Any())
-                        throw new IOException($"Select an empty game data folder: {to}");
+                    string occupied = Directory.Exists(to) ? Directory.EnumerateFileSystemEntries(to).FirstOrDefault() : null;
+                    if (occupied != null)
+                        throw new IOException($"Folder contains {occupied}. Select another empty game data folder.");
                 }
                 CheckDrive(to);
                 CheckDrive(_root);
@@ -279,11 +309,18 @@ namespace GI_Subtitles.Core.Storage
             lock (_gate)
             {
                 var state = Read();
-                if (state.Pending != null || state.Active.Local)
-                    throw new InvalidOperationException("No external game location to reconnect.");
-                var target = new StorageRoot { Id = state.Active.Id, Path = Normalize(root), Games = state.Active.Games };
+                string path = Normalize(root);
+                var missing = MissingRoots(state).FirstOrDefault(r =>
+                    Directory.Exists(Path.Combine(path, Path.GetFileName(r.Marker))));
+                if (missing == null) throw new IOException($"No matching game data marker in {path}.");
+                var target = new StorageRoot { Id = missing.Id, Path = path, Games = missing.Games };
                 CheckDrive(target.Path);
                 RequireRoot(target);
+                if (state.Pending != null)
+                {
+                    ReconnectPending(state, missing, target);
+                    return;
+                }
                 foreach (string game in target.Games)
                 {
                     Physical(Path.Combine(target.Path, game));
@@ -300,6 +337,55 @@ namespace GI_Subtitles.Core.Storage
             }
         }
 
+        private void ReconnectPending(GameStorageState state, StorageRoot missing, StorageRoot target)
+        {
+            var move = state.Pending;
+            bool source = missing == state.Active;
+            var other = source ? move.Destination : state.Active;
+            StorageRoot swapped = null;
+            if (!other.Local && move.Kind == MoveKind.Move)
+            {
+                if (Equal(other.Path, target.Path))
+                {
+                    // Both letters changed places. Neither path can be
+                    // published on its own. Require both original markers.
+                    swapped = new StorageRoot { Path = missing.Path, Games = other.Games, Id = other.Id };
+                    CheckDrive(swapped.Path);
+                    RequireRoot(swapped);
+                    RequireSeparate(swapped.Path, target.Path);
+                }
+                else RequireSeparate(other.Path, target.Path);
+            }
+            // Detach only junctions still pointing at the lost location. If
+            // interrupted before Save the old journal still asks for the same
+            // marker. After Save each phase can recreate missing junctions.
+            using var guard = DirectoryJunction.HoldDirectory(target.Marker);
+            using var secondGuard = swapped == null ? null : DirectoryJunction.HoldDirectory(swapped.Marker);
+            DetachMissing(missing, target, move.Kind == MoveKind.Add ? move.Destination.Games : missing.Games);
+            if (swapped != null)
+            {
+                DetachMissing(other, swapped, other.Games);
+                other.Path = swapped.Path;
+            }
+            missing.Path = target.Path;
+            if (move.Kind == MoveKind.Add) move.Destination.Path = target.Path;
+            state.Save(_file);
+        }
+
+        private void DetachMissing(StorageRoot missing, StorageRoot target, string[] games)
+        {
+            foreach (string game in games)
+            {
+                string alias = Alias(game);
+                string old = Path.Combine(missing.Path, game);
+                if (Equal(DirectoryJunction.ReadTarget(alias), old))
+                {
+                    Physical(Path.Combine(target.Path, game));
+                    DirectoryJunction.Remove(alias, old);
+                }
+            }
+        }
+
         // Before the first switch the original paths are untouched. Keep any
         // partial copies for inspection rather than deleting unverified files.
         internal void CancelBeforeSwitch()
@@ -309,8 +395,10 @@ namespace GI_Subtitles.Core.Storage
                 var state = Read();
                 if (state.Pending?.Phase != MovePhase.Copy || state.Pending.Kind != MoveKind.Move)
                     throw new InvalidOperationException();
+                var destination = state.Pending.Destination;
                 state.Pending = null;
                 state.Save(_file);
+                if (!destination.Local) GameStorageState.RemoveMarker(destination.Marker);
             }
         }
 
@@ -334,14 +422,6 @@ namespace GI_Subtitles.Core.Storage
                     if (plan.Kind == MoveKind.Move)
                     {
                         RequireSeparate(Folder(from), to.Path);
-                        if (plan.Phase == MovePhase.Copy && !Directory.Exists(to.Marker))
-                        {
-                            Physical(to.Path, allowMissing: true);
-                            Directory.CreateDirectory(to.Path);
-                            if (Directory.EnumerateFileSystemEntries(to.Path).Any())
-                                throw new IOException($"Storage folder is no longer empty: {to.Path}");
-                            Directory.CreateDirectory(to.Marker);
-                        }
                     }
                     RequireRoot(to);
                 }
@@ -363,9 +443,19 @@ namespace GI_Subtitles.Core.Storage
 
                 if (plan.Phase == MovePhase.Copy)
                 {
+                    if (!to.Local && plan.Kind == MoveKind.Move)
+                    {
+                        var expected = new HashSet<string>(Enumerable.Range(0, plan.Games.Length).Select(Stage), Names);
+                        expected.Add(to.Marker);
+                        foreach (string entry in Directory.EnumerateFileSystemEntries(to.Path))
+                            if (!expected.Contains(entry))
+                                throw new IOException($"Unexpected entry in storage folder: {entry}");
+                    }
                     for (int i = 0; i < plan.Games.Length; i++)
                     {
                         Report(i, 0);
+                        RequireRoot(from);
+                        RequireRoot(to);
                         if (!to.Local) RequireUnused(Final(i));
                         if (Empty(i))
                         {
@@ -377,10 +467,12 @@ namespace GI_Subtitles.Core.Storage
                         }
                         else
                         {
-                            if (!from.Local) CheckMapping(from, plan.Games[i], false);
+                            if (!from.Local) CheckMapping(from, plan.Games[i], true);
                             StorageTree.CopyAndVerify(Source(i), Stage(i), bytes => Report(i, bytes), resume: true);
                         }
                     }
+                    RequireRoot(from);
+                    RequireRoot(to);
                     plan.Phase = MovePhase.Switch;
                     state.Save(_file);
                     Checkpoint?.Invoke("copied");
@@ -392,6 +484,8 @@ namespace GI_Subtitles.Core.Storage
                     for (int i = 0; i < plan.Games.Length; i++)
                     {
                         Report(i, 0);
+                        if (plan.Kind != MoveKind.Relink) RequireRoot(from);
+                        RequireRoot(to);
                         string game = plan.Games[i];
                         string alias = Alias(game);
                         string link = DirectoryJunction.ReadTarget(alias);
@@ -460,11 +554,12 @@ namespace GI_Subtitles.Core.Storage
                         Checkpoint?.Invoke("cleaned");
                     }
                 }
+                RequireRoot(to);
                 state.Active = to;
                 state.Pending = null;
                 state.Save(_file);
                 if (plan.Kind == MoveKind.Move && !from.Local)
-                    Directory.Delete(from.Marker, recursive: false);
+                    GameStorageState.RemoveMarker(from.Marker);
             }
         }
     }

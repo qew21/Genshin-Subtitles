@@ -17,6 +17,7 @@
     <Window.Resources>
         <ContextMenu x:Key="LogCopyMenu" Opened="CopyMenu_Opened" Closed="CopyMenu_Closed">
             <MenuItem Header="{DynamicResource ActivityLog_Copy}" Click="CopyMenuItem_Click"/>
+            <MenuItem Header="{DynamicResource Favorites_Add}" Click="FavoriteMenuItem_Click"/>
         </ContextMenu>
         <Style x:Key="LogCellTextBox" TargetType="TextBox">
             <Setter Property="IsReadOnly" Value="True"/>

@@ -48,6 +48,8 @@ namespace GI_Subtitles.Views
             new LanguageOption("VI", "Tiếng Việt")
         };
 
+        private readonly List<GameMetadata> _favoriteGames;
+        private readonly Core.Favorites.FavoriteStore _favorites;
         private readonly TextSearchLookup _lookup;
         private readonly string _noMatchText;
         private readonly string _searchHistoryPath;
@@ -70,7 +72,8 @@ namespace GI_Subtitles.Views
         }
 
         internal TextSearchWindow(IEnumerable<GameMetadata> supportedGames, string dataDirectory,
-            string uiLanguage, string game, string sourceLanguage, string targetLanguage)
+            string uiLanguage, string game, string sourceLanguage, string targetLanguage,
+            Core.Favorites.FavoriteStore favorites = null)
         {
             if (supportedGames == null)
             {
@@ -85,6 +88,8 @@ namespace GI_Subtitles.Views
                 throw new ArgumentException("At least one supported game is required.", nameof(supportedGames));
             }
 
+            _favorites = favorites ?? Core.Favorites.FavoriteStore.Default;
+            _favoriteGames = games;
             _lookup = new TextSearchLookup(dataDirectory);
             _searchHistoryPath = Path.Combine(dataDirectory, SearchHistoryFileName);
             InitializeComponent();
@@ -209,6 +214,7 @@ namespace GI_Subtitles.Views
                             {
                                 LineNumber = line.LineNumber,
                                 Input = line.Text,
+                                Dialogue = Core.Favorites.Dialogue.Capture(game, sourceLanguage, targetLanguage, match.Key, match.Value),
                                 MatchedText = match.Key,
                                 Translation = match.Value,
                                 IsMatch = true
@@ -580,8 +586,22 @@ namespace GI_Subtitles.Views
             public string Display { get; }
         }
 
+        private void OpenFavorites_Click(object sender, RoutedEventArgs e)
+        {
+            FavoritesWindow.Open(Owner ?? this, _favoriteGames);
+        }
+
+        private void SaveResult_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(((FrameworkElement)sender).DataContext is TextSearchResult row) || !row.IsMatch) return;
+            string status = FavoritesWindow.Save(row.Dialogue, _favorites);
+            SetStatus((string)FindResource(status), status == "Favorites_Error");
+        }
+
         public sealed class TextSearchResult
         {
+            public bool CanFavorite => Dialogue != null;
+            internal Core.Favorites.Dialogue Dialogue { get; set; }
             public int LineNumber { get; set; }
             public string Input { get; set; }
             public string MatchedText { get; set; }

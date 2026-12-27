@@ -31,10 +31,20 @@ namespace GI_Subtitles.Views
         private bool _scrollBarHooked;
         private int _anchorIndex = -1;
         private TextBox _rightClickedCell;
-        private ActivityLogRowFilter _filter = new ActivityLogRowFilter(ReadLogDenoise());
+        private Core.Favorites.Dialogue _rightClickedDialogue;
+        private readonly Func<bool> _readLogDenoise;
+        private ActivityLogRowFilter _filter;
 
-        public ActivityLogWindow(LiveOverlaySession session)
+        private readonly Core.Favorites.FavoriteStore _favorites;
+
+        public ActivityLogWindow(LiveOverlaySession session) : this(session, Core.Favorites.FavoriteStore.Default) { }
+
+        internal ActivityLogWindow(LiveOverlaySession session, Core.Favorites.FavoriteStore favorites,
+            Func<bool> readLogDenoise = null)
         {
+            _readLogDenoise = readLogDenoise ?? ReadLogDenoise;
+            _filter = new ActivityLogRowFilter(_readLogDenoise());
+            _favorites = favorites;
             if (session == null)
             {
                 throw new ArgumentNullException(nameof(session));
@@ -88,7 +98,7 @@ namespace GI_Subtitles.Views
             // open; a hidden window picks the setting up in its next Rebuild.
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (!IsVisible || ReadLogDenoise() == _filter.HideRepeats)
+                if (!IsVisible || _readLogDenoise() == _filter.HideRepeats)
                 {
                     return;
                 }
@@ -145,7 +155,7 @@ namespace GI_Subtitles.Views
 
         private void Rebuild()
         {
-            _filter = new ActivityLogRowFilter(ReadLogDenoise());
+            _filter = new ActivityLogRowFilter(_readLogDenoise());
             _rows.Clear();
             _rowSources.Clear();
             _anchorIndex = -1;
@@ -676,6 +686,10 @@ namespace GI_Subtitles.Views
             // the menu, so copy cannot discover a different row by traversing
             // the whole host later.
             _rightClickedCell = FindAncestor<TextBox>(e.OriginalSource as DependencyObject);
+            var item = FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
+            int index = item == null ? -1 : LogList.Items.IndexOf(item.Content);
+            _rightClickedDialogue = index >= 0 && index < _rowSources.Count
+                ? _rowSources[index].FavoriteText : null;
         }
 
         private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
@@ -704,11 +718,20 @@ namespace GI_Subtitles.Views
         private void CopyMenu_Opened(object sender, RoutedEventArgs e)
         {
             var menu = (ContextMenu)sender;
+            var favorite = (MenuItem)menu.Items[1];
+            favorite.Tag = _rightClickedDialogue;
+            favorite.IsEnabled = _rightClickedDialogue != null;
             MenuItem copyItem = menu.Items.OfType<MenuItem>().FirstOrDefault();
             if (copyItem != null)
             {
                 copyItem.IsEnabled = GetCellSelection(menu) != null || LogList.SelectedItems.Count > 0;
             }
+        }
+
+        private void FavoriteMenuItem_Click(object sender, RoutedEventArgs e)
+        {
+            var text = ((MenuItem)sender).Tag as Core.Favorites.Dialogue;
+            _session.ShowFavoriteHint(FavoritesWindow.Save(text, _favorites));
         }
 
         private void CopyMenuItem_Click(object sender, RoutedEventArgs e)
@@ -727,6 +750,7 @@ namespace GI_Subtitles.Views
         private void CopyMenu_Closed(object sender, RoutedEventArgs e)
         {
             _rightClickedCell = null;
+            _rightClickedDialogue = null;
         }
 
         // While a context menu is open, keyboard focus sits on the menu, so

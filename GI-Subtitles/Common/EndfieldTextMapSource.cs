@@ -19,7 +19,11 @@ namespace GI_Subtitles.Common
             return true;
         }
 
-        public static IReadOnlyList<Uri> ParseChunkUris(Uri firstChunkUri, string manifestJson)
+        public static IReadOnlyList<Uri> ParseChunkUris(Uri firstChunkUri, string manifestJson) =>
+            ParseChunkUris(firstChunkUri, manifestJson, out _);
+
+        internal static IReadOnlyList<Uri> ParseChunkUris(
+            Uri firstChunkUri, string manifestJson, out IReadOnlyList<int> expectedCounts)
         {
             if (!TryParseSourceUri(firstChunkUri, out Uri sourceRoot, out string locale))
             {
@@ -39,14 +43,20 @@ namespace GI_Subtitles.Common
                     $"The Endfield manifest does not contain chunks for locale '{locale}'.");
             }
 
-            int expectedEntries = localeManifest.Value<int?>("entryCount") ?? -1;
-            int listedEntries = 0;
+            if (localeManifest["entryCount"] != null && localeManifest["entryCount"].Type != JTokenType.Integer)
+                throw new InvalidOperationException("The Endfield manifest contains an invalid entry count.");
+            int? expectedEntries = localeManifest.Value<int?>("entryCount");
+            long listedEntries = 0;
             var chunkUris = new List<Uri>();
-            foreach (JObject chunk in chunks.OfType<JObject>())
+            var counts = new List<int>();
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JToken item in chunks)
             {
+                if (!(item is JObject chunk) || chunk["count"]?.Type != JTokenType.Integer)
+                    throw new InvalidOperationException("The Endfield manifest contains an invalid chunk.");
                 string relativePath = chunk.Value<string>("file");
-                int? count = chunk.Value<int?>("count");
-                if (string.IsNullOrWhiteSpace(relativePath) || !count.HasValue || count.Value < 0)
+                int count = chunk.Value<int>("count");
+                if (string.IsNullOrWhiteSpace(relativePath) || count <= 0)
                 {
                     throw new InvalidOperationException("The Endfield manifest contains an invalid chunk.");
                 }
@@ -62,12 +72,15 @@ namespace GI_Subtitles.Common
                         $"The Endfield manifest contains an unsafe chunk path: {relativePath}");
                 }
 
-                listedEntries += count.Value;
+                if (!paths.Add(relativeSegments[1]))
+                    throw new InvalidOperationException($"Duplicate Endfield chunk: {relativePath}");
+                listedEntries += count;
+                counts.Add(count);
                 chunkUris.Add(new Uri(sourceRoot, string.Join(
                     "/", relativeSegments.Select(Uri.EscapeDataString))));
             }
 
-            if (expectedEntries >= 0 && listedEntries != expectedEntries)
+            if (expectedEntries.HasValue && listedEntries != expectedEntries.Value)
             {
                 throw new InvalidOperationException(
                     $"Endfield manifest entry count mismatch for '{locale}': " +
@@ -80,6 +93,7 @@ namespace GI_Subtitles.Common
                     "The Endfield manifest does not contain the configured first chunk.");
             }
 
+            expectedCounts = counts;
             return chunkUris;
         }
 

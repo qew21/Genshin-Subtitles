@@ -154,7 +154,8 @@ namespace GI_Subtitles
                     }
                     catch (Exception readError) { Logger.Log.Error(readError); }
 
-                    string key = canReconnect ? "Storage_Reconnect" :
+                    string key = canReconnect && cancelPath != null ? "Storage_ReconnectCopy" :
+                        canReconnect ? "Storage_Reconnect" :
                         cancelPath != null ? "Storage_CancelMove" : "Storage_Retry";
                     bool offerAction = canReconnect || cancelPath != null;
                     string message = string.Format((string)FindResource(key), ex.Message, cancelPath);
@@ -164,9 +165,19 @@ namespace GI_Subtitles
                     if (result == MessageBoxResult.Cancel) return false;
                     if (result == MessageBoxResult.No)
                     {
-                        if (canReconnect)
-                            reconnect = GameStorageWindow.PickFolder(null, (string)FindResource("Storage_ReconnectFolder"));
-                        else cancel = true;
+                        if (!canReconnect) cancel = true;
+                        else
+                        {
+                            if (cancelPath != null)
+                            {
+                                var action = MessageBox.Show(string.Format((string)FindResource("Storage_LocateOrUndo"), cancelPath),
+                                    title, MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
+                                if (action == MessageBoxResult.Cancel) continue;
+                                cancel = action == MessageBoxResult.No;
+                            }
+                            if (!cancel)
+                                reconnect = GameStorageWindow.PickFolder(null, (string)FindResource("Storage_ReconnectFolder"));
+                        }
                     }
                 }
             }

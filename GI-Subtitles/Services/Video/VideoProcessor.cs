@@ -5,9 +5,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Linq;
+using GI_Subtitles.Services.Translation;
 using Newtonsoft.Json;
 using GI_Subtitles.Models;
-using GI_Subtitles.Common;
 using GI_Subtitles.Core.Config;
 
 namespace GI_Subtitles.Services.Video
@@ -19,392 +21,499 @@ namespace GI_Subtitles.Services.Video
     {
         private readonly string _videoPath;
         private readonly OpenCvSharp.Rect _ocrRegion;
-        private readonly int _detectionInterval;
+        private readonly double _detectionFps;
         private readonly int _minDurationMs;
         private readonly bool _limitToFirstMinute;
 
-        private const double SimilarityThreshold = 0.995;
+        public int Samples { get; private set; }
+        public int Attempts { get; private set; }
+        public int Retries { get; private set; }
+        public int EmptyResults { get; private set; }
+        public string Statistics => $"采样 {Samples} 帧，OCR {Attempts} 次（含补识别 {Retries} 次），空结果 {EmptyResults} 次";
 
-        // Subtitles are usually bright. If your subtitles are yellow or white, a threshold of 180–200 usually filters out most dark backgrounds.
-        private const double SubtitleBrightnessThreshold = 220;
-
-        public VideoProcessor(
-            string videoPath,
-            System.Drawing.Rectangle ocrRegion,
-            int detectionFps = 5, // 建议保持 10 FPS 以上
-            int minDurationMs = 200,
-            bool limitToFirstMinute = false,
-            bool debugMode = false)
+        public VideoProcessor(string videoPath, System.Drawing.Rectangle ocrRegion, int detectionFps = 5,
+            int minDurationMs = 200, bool limitToFirstMinute = false, bool debugMode = false)
         {
             _videoPath = videoPath ?? throw new ArgumentNullException(nameof(videoPath));
             _ocrRegion = new OpenCvSharp.Rect(ocrRegion.X, ocrRegion.Y, ocrRegion.Width, ocrRegion.Height);
+            if (detectionFps <= 0) throw new ArgumentOutOfRangeException(nameof(detectionFps));
+            if (minDurationMs < 0) throw new ArgumentOutOfRangeException(nameof(minDurationMs));
+            _detectionFps = detectionFps;
             _minDurationMs = minDurationMs;
             _limitToFirstMinute = limitToFirstMinute;
-
-            // Sampling interval: higher FPS reduces the chance of missing short subtitles. Recommended to sample every 3–4 frames.
-            // For example, for a 30fps video, if detectFps=10, then step=3.
-            _detectionInterval = Math.Max(1, 30 / detectionFps);
         }
 
-        // Backward-compatible constructor
         public VideoProcessor(string videoPath, System.Drawing.Rectangle ocrRegion, double intervalSeconds, bool limitToFirstMinute = false)
-            : this(videoPath, ocrRegion, (int)(1.0 / intervalSeconds), 100, limitToFirstMinute, false) { }
-
-        public List<SrtEntry> GenerateSrt(PaddleOCREngine engine, string outputSrtPath, IProgress<ProgressInfo> progress = null)
+            : this(videoPath, ocrRegion, 5, 100, limitToFirstMinute)
         {
-            if (!File.Exists(_videoPath)) throw new FileNotFoundException("Video file not found.", _videoPath);
+            if (!(intervalSeconds > 0) || double.IsInfinity(intervalSeconds))
+                throw new ArgumentOutOfRangeException(nameof(intervalSeconds));
+            _detectionFps = 1.0 / intervalSeconds;
+        }
 
+        // PosMsec is an integer in OpenCvSharp. Get preserves the fractional
+        // milliseconds needed at frame boundaries (e.g. 1000/60 ms).
+        internal static double FrameSeconds(VideoCapture capture) =>
+            capture.Get(VideoCaptureProperties.PosMsec) / 1000.0;
+
+        internal sealed class SampleClock
+        {
+            private readonly double _fps, _rate;
+            private double _lastPts = -1;
+            private double _estimate = -1;
+            private double _previous = -1;
+            private double _next;
+            private bool _reportedMissingTime;
+
+            public SampleClock(double fps, double rate)
+            {
+                _fps = fps;
+                _rate = rate;
+            }
+
+            public bool Advance(double pts, out double seconds)
+            {
+                if (pts >= 0 && pts > _lastPts && !double.IsInfinity(pts))
+                    _estimate = _lastPts = pts;
+                else
+                {
+                    // Some decoders report a constant zero or repeat the previous
+                    // PTS. Continue from the last decoded time, never index / fps.
+                    _estimate = _estimate < 0 ? 0 : _estimate + 1 / _fps;
+                    if (!_reportedMissingTime)
+                    {
+                        Common.Logger.Log.Warn($"视频帧时间戳缺失或未递增，从 {_estimate:F3} 秒起按 {_fps:F3} FPS 估算异常帧。");
+                        _reportedMissingTime = true;
+                    }
+                }
+                // On a high-rate stretch of a VFR video the estimate can be ahead
+                // of the next real PTS. Wait for it to catch up, without extrapolating
+                // more frames from the overshoot or revisiting any sample slot.
+                seconds = _previous = Math.Max(_previous, _estimate);
+                // One frame per absolute time interval, even when the source
+                // switches frame rates or skips several intervals at once.
+                double slot = Math.Floor(seconds * _rate + 1e-7);
+                if (slot < _next) return false;
+                _next = slot + 1;
+                return true;
+            }
+        }
+
+        public List<SrtEntry> GenerateSrt(PaddleOCREngine engine, string outputSrtPath,
+            IProgress<ProgressInfo> progress = null, OptimizedMatcher matcher = null,
+            string officialPath = null, CancellationToken cancellation = default)
+        {
+            if (engine == null) throw new ArgumentNullException(nameof(engine));
+            return Extract(frame => engine.DetectTextFromMat(frame)?.Text, outputSrtPath, progress, matcher, officialPath, cancellation);
+        }
+
+        internal List<SrtEntry> Extract(Func<Mat, string> recognize, string outputSrtPath,
+            IProgress<ProgressInfo> progress = null, OptimizedMatcher matcher = null,
+            string officialPath = null, CancellationToken cancellation = default)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (!File.Exists(_videoPath)) throw new FileNotFoundException("Video file not found.", _videoPath);
             using var capture = new VideoCapture(_videoPath);
             if (!capture.IsOpened()) throw new InvalidOperationException("Cannot open video file.");
+            double fps = capture.Fps;
+            long count = (long)capture.FrameCount;
+            if (!(fps > 0) || double.IsInfinity(fps) || count <= 0)
+                throw new InvalidDataException("无法读取视频帧率或时长。");
+            double duration = Math.Min(count / fps, _limitToFirstMinute ? 60 : double.MaxValue);
+            Samples = Attempts = Retries = EmptyResults = 0;
+            var watch = Stopwatch.StartNew();
+            var entries = new List<SrtEntry>();
+            using var frame = new Mat();
+            using var segment = new SubtitleSegment();
+            void Report(double time, SrtEntry latest = null, bool finished = false)
+            {
+                progress?.Report(new ProgressInfo
+                {
+                    CurrentTime = time, TotalTime = duration,
+                    SpeedRatio = time / Math.Max(watch.Elapsed.TotalSeconds, 0.001),
+                    LatestSubtitle = latest, IsFinished = finished
+                });
+            }
 
-            var videoFps = capture.Fps;
-            var totalFrames = (long)capture.Get(VideoCaptureProperties.FrameCount);
-            var durationSec = totalFrames / videoFps;
+            void Flush(double end)
+            {
+                if (!segment.Active || (end - segment.Start) * 1000 + 1e-6 < _minDurationMs) return;
+                // One frame between cuts is not evidence of a stable line.
+                if (segment.FrameCount == 1 && _minDurationMs >= 1000 / Math.Min(_detectionFps, fps)) return;
+                SrtEntry Read(Mat candidate)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    Attempts++;
+                    string text;
+                    try { text = recognize(candidate)?.Trim(); }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException($"OCR 失败，视频位置 {TimeSpan.FromSeconds(segment.Start)}：{ex.Message}", ex);
+                    }
+                    if (string.IsNullOrEmpty(text)) EmptyResults++;
+                    return Recognized(text, matcher);
+                }
 
-            // 重新计算步长，确保不会跳过太多
-            int step = (int)Math.Max(1, videoFps / (videoFps / _detectionInterval));
-            if (step < 1) step = 1;
+                var best = segment.Recognize(Read, matcher != null, () => Retries++);
+                if (best == null) return;
+                best.StartTime = TimeSpan.FromSeconds(segment.Start);
+                best.EndTime = TimeSpan.FromSeconds(end);
+                var entry = AddOrMerge(entries, best);
+                Report(end, entry);
+            }
 
-            var maxDuration = _limitToFirstMinute ? Math.Min(durationSec, 60.0) : durationSec;
-            var maxFrameToProcess = _limitToFirstMinute ? (long)(60 * videoFps) : totalFrames;
+            var clock = new SampleClock(fps, _detectionFps);
+            for (long index = 0; index < count; index++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (!capture.Grab())
+                    throw new InvalidDataException($"视频提前结束，无法读取第 {index + 1}/{count} 帧。");
+                bool sample = clock.Advance(FrameSeconds(capture), out double time);
+                if (_limitToFirstMinute && time >= 60)
+                {
+                    duration = 60;
+                    break;
+                }
+                if (time >= duration)
+                    duration = Math.Min(time + 1 / fps, _limitToFirstMinute ? 60 : double.MaxValue);
+                if (!sample) continue;
+                if (!capture.Retrieve(frame) || frame.Empty())
+                    throw new InvalidDataException($"无法解码第 {index + 1} 帧。");
+                if (_ocrRegion.X < 0 || _ocrRegion.Y < 0 || _ocrRegion.Width <= 0 || _ocrRegion.Height <= 0 ||
+                    _ocrRegion.Width > frame.Width - _ocrRegion.X || _ocrRegion.Height > frame.Height - _ocrRegion.Y)
+                    throw new InvalidDataException("识别区域超出视频范围，请重新框选。");
+                using var roi = new Mat(frame, _ocrRegion);
+                segment.Accept(roi, time, Flush);
+                Samples++;
+                if (Samples % 10 == 0) Report(time);
+            }
+            Flush(duration);
+            WriteTracks(outputSrtPath, officialPath, entries, cancellation);
+            Report(duration, null, true);
+            Common.Logger.Log.Info($"视频提取完成：{Statistics}，字幕 {entries.Count} 条，耗时 {watch.Elapsed.TotalSeconds:F1}s");
+            return entries;
+        }
 
-            Console.WriteLine($"开始处理: {_videoPath}");
-            Console.WriteLine($"视频FPS: {videoFps:F2}, 步长: {step}, 阈值: {SimilarityThreshold:P0}");
+        internal static SrtEntry Recognized(string text, OptimizedMatcher matcher)
+        {
+            if (string.IsNullOrWhiteSpace(text) || !text.Any(char.IsLetter)) return null;
+            // A level indicator next to a health fraction is HUD, not a spoken line.
+            if (System.Text.RegularExpressions.Regex.IsMatch(text, @"(?i)^\s*(?:\d+\s*%\s*)?lv\.?\s*\d+\s+\d+\s*/\s*\d+\s*$")) return null;
+            var entry = new SrtEntry { Text = text };
+            if (matcher == null) return entry;
+            var match = matcher.FindMatchWithHeaderSeparated(text, out string key);
+            // A speaker name on its own does not establish a dialogue match.
+            if (!string.IsNullOrWhiteSpace(match.MatchedContent))
+            {
+                entry.OfficialText = string.IsNullOrWhiteSpace(match.MatchedHeader)
+                    ? match.MatchedContent : match.MatchedHeader + "\n" + match.MatchedContent;
+                entry.MatchKey = entry.OfficialText;
+            }
+            return entry;
+        }
 
-            var srtEntries = new List<SrtEntry>();
+        internal static SrtEntry AddOrMerge(List<SrtEntry> entries, SrtEntry item)
+        {
+            var last = entries.LastOrDefault();
+            bool extendsSpeaker = last != null && (last.EndTime - last.StartTime).TotalSeconds <= 1 &&
+                item.Text.StartsWith(last.Text + "\n", StringComparison.Ordinal);
+            if (last != null && (item.StartTime - last.EndTime).TotalSeconds <= 0.45 &&
+                (item.Text == last.Text || extendsSpeaker ||
+                 (!string.IsNullOrEmpty(item.OfficialText) && item.OfficialText == last.OfficialText)))
+            {
+                // Replace rather than mutate the instance already sent to the UI thread.
+                item.StartTime = last.StartTime;
+                if (last.Text.Length > item.Text.Length) item.Text = last.Text;
+                item.Index = last.Index;
+                entries[entries.Count - 1] = item;
+            }
+            else
+            {
+                item.Index = entries.Count + 1;
+                entries.Add(item);
+            }
+            return item;
+        }
 
-            // State machine variables
-            Mat lastProcessed = null;      // Previous processed frame (binarized)
-            Mat pendingStableFrame = null; // Original color frame (for OCR)
+        // Subtitles grow a few characters at a time. Compare with the richest frame so far:
+        // additions extend a line; disappearance of the existing strokes signals a new line.
+        internal sealed class SubtitleSegment : IDisposable
+        {
+            private const double CutRatio = 0.42;
+            private readonly Mat _gray = new Mat();
+            private readonly Mat _mask = new Mat();
+            private readonly Mat _contrast = new Mat();
+            private readonly Mat _peakMask = new Mat();
+            private readonly Mat _difference = new Mat();
+            private readonly Mat _peakRows = new Mat();
+            private readonly Mat _lostRows = new Mat();
+            private readonly Mat _peak = new Mat();
+            private readonly Mat _last = new Mat();
+            private int _peakInk;
+            private bool _hasAlternative;
+            public int FrameCount { get; private set; }
+            public bool Active => _peakInk > 0;
+            public double Start { get; private set; }
 
-            double stableStartTime = -1;   // Time when stability started
-            double lastTime = 0;           // Time of previous frame
-            int stableFrameCount = 0;      // Counter for consecutive stable frames
+            public void Accept(Mat roi, double time, Action<double> flush)
+            {
+                Cv2.CvtColor(roi, _gray, ColorConversionCodes.BGR2GRAY);
+                Cv2.Threshold(_gray, _mask, 220, 255, ThresholdTypes.Binary);
+                int ink = Cv2.CountNonZero(_mask);
+                int floor = Math.Max(8, roi.Width * roi.Height / 4000);
+                if (ink <= roi.Width * roi.Height * 0.25)
+                {
+                    int side = Math.Max(9, (roi.Height / 12) | 1);
+                    Cv2.Blur(_gray, _difference, new Size(side, side));
+                    Cv2.Subtract(_gray, _difference, _difference);
+                    Cv2.Threshold(_difference, _difference, 72, 255, ThresholdTypes.Binary);
+                    // Reject saturated UI accents (e.g. a gold name above a blank line).
+                    Cv2.InRange(roi, Scalar.All(100), Scalar.All(255), _contrast);
+                    Cv2.BitwiseAnd(_difference, _contrast, _contrast);
+                    if (ink < floor)
+                    {
+                        _contrast.CopyTo(_mask);
+                        ink = Cv2.CountNonZero(_mask);
+                    }
+                    else ink += AddDimLines(floor);
+                }
+                if (Active)
+                {
+                    Cv2.Subtract(_peakMask, _mask, _difference);
+                    int lost = Cv2.CountNonZero(_difference);
+                    // A cut to a bright scene can cover most of the old glyphs with white
+                    // pixels, so lost strokes alone cannot detect a flash.
+                    bool flash = ink > roi.Width * roi.Height * 0.25 && ink > _peakInk * 2;
+                    if (ink < floor || flash || lost > _peakInk * CutRatio ||
+                        (FrameCount >= 2 && lost >= floor && ReplyChangedBelowSpeaker(floor)))
+                    {
+                        flush(time);
+                        _peakInk = 0;
+                        _hasAlternative = false;
+                    }
+                }
+                if (ink < floor) return;
+                if (!Active)
+                {
+                    Start = time;
+                    FrameCount = 0;
+                }
+                FrameCount++;
+                if (ink > _peakInk)
+                {
+                    if (Active && _peakInk >= ink * 0.75)
+                    {
+                        _peak.CopyTo(_last);
+                        _hasAlternative = true;
+                    }
+                    else _hasAlternative = false;
+                    roi.CopyTo(_peak);
+                    _mask.CopyTo(_peakMask);
+                    _peakInk = ink;
+                }
+                else if (ink >= _peakInk * 0.75)
+                {
+                    roi.CopyTo(_last);
+                    _hasAlternative = true;
+                }
+            }
 
-            // Pre-allocate memory
-            Mat currentFrame = new Mat();
-            Mat roiFrame = new Mat();
-            Mat currentProcessed = new Mat();
-            Mat diffFrame = new Mat();
+            // A bright speaker or HUD can share the ROI with a dim reply. Only
+            // supplement distinct, text-shaped bands with no white strokes.
+            // Mixing background edges into a white line breaks typewriter growth.
+            private int AddDimLines(int floor)
+            {
+                Cv2.Reduce(_contrast, _peakRows, ReduceDimension.Column, ReduceTypes.Sum, MatType.CV_32S);
+                Cv2.Reduce(_mask, _lostRows, ReduceDimension.Column, ReduceTypes.Sum, MatType.CV_32S);
+                int added = 0, height = 0, total = 0;
+                bool hasWhite = false;
+                for (int y = 0; y <= _contrast.Rows; y++)
+                {
+                    int row = y < _contrast.Rows ? _peakRows.At<int>(y, 0) : 0;
+                    if (row > 0)
+                    {
+                        height++;
+                        total += row / 255;
+                        hasWhite |= _lostRows.At<int>(y, 0) > 0;
+                        continue;
+                    }
+                    if (!hasWhite && height >= 3 && total >= floor)
+                    {
+                        using var candidate = _contrast.RowRange(y - height, y);
+                        int width = Cv2.BoundingRect(candidate).Width;
+                        if (width >= height / 2.0 && total >= width * height * 0.1)
+                        {
+                            using var target = _mask.RowRange(y - height, y);
+                            candidate.CopyTo(target);
+                            added += total;
+                        }
+                    }
+                    height = total = 0;
+                    hasWhite = false;
+                }
+                return added;
+            }
 
-            int processedCount = 0;
-            int ocrCount = 0;
+            private bool ReplyChangedBelowSpeaker(int floor)
+            {
+                // A long static name can outweigh every stroke of a short reply.
+                // Compare each occupied band independently; additions to a growing
+                // line don't count as lost strokes. Keep the whole ROI for recognition.
+                Cv2.Reduce(_peakMask, _peakRows, ReduceDimension.Column, ReduceTypes.Sum, MatType.CV_32S);
+                Cv2.Reduce(_difference, _lostRows, ReduceDimension.Column, ReduceTypes.Sum, MatType.CV_32S);
+                bool stableHeader = false;
+                int total = 0, lost = 0, height = 0;
+                for (int y = 0; y <= _peakRows.Rows; y++)
+                {
+                    int row = y < _peakRows.Rows ? _peakRows.At<int>(y, 0) : 0;
+                    if (row > 0)
+                    {
+                        total += row / 255;
+                        lost += _lostRows.At<int>(y, 0) / 255;
+                        height++;
+                        continue;
+                    }
+                    if (height >= 3 && total >= floor && stableHeader && lost > total * CutRatio)
+                    {
+                        // An isolated moving edge or a fading HUD isn't a second
+                        // reply. Require a text-shaped band and replacement strokes.
+                        using var oldLine = _peakMask.RowRange(y - height, y);
+                        using var newLine = _mask.RowRange(y - height, y);
+                        int width = Cv2.BoundingRect(oldLine).Width;
+                        int current = Cv2.CountNonZero(newLine);
+                        int added = current - (total - lost);
+                        if (width >= height / 2.0 && total >= width * height * 0.05 &&
+                            current >= floor && added > current * CutRatio) return true;
+                    }
+                    if (height >= 3 && total >= floor && lost <= total * 0.1) stableHeader = true;
+                    total = lost = height = 0;
+                }
+                return false;
+            }
 
-            var stopWatch = Stopwatch.StartNew();
-            var startTime = stopWatch.Elapsed.TotalSeconds;
+            public SrtEntry Recognize(Func<Mat, SrtEntry> read, bool matching, Action retry)
+            {
+                var best = read(_peak);
+                if (!_hasAlternative || (best != null && (matching
+                    ? !string.IsNullOrEmpty(best.OfficialText) : best.Text.Length >= 12))) return best;
+                retry();
+                var other = read(_last);
+                if (other == null) return best;
+                return best == null || !string.IsNullOrEmpty(other.OfficialText) ||
+                    other.Text.Length > best.Text.Length ? other : best;
+            }
 
+            public void Dispose()
+            {
+                _gray.Dispose();
+                _mask.Dispose();
+                _contrast.Dispose();
+                _peakMask.Dispose();
+                _difference.Dispose();
+                _peakRows.Dispose();
+                _lostRows.Dispose();
+                _peak.Dispose();
+                _last.Dispose();
+            }
+        }
+
+        // Stage both tracks before replacing either. Keep the old original until
+        // the second replacement succeeds, including when another app holds it open.
+        internal static void WriteTracks(string origin, string official, IReadOnlyCollection<SrtEntry> entries,
+            CancellationToken cancellation = default)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (official != null && string.Equals(Path.GetFullPath(origin), Path.GetFullPath(official),
+                StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("原文和官方字幕不能使用同一文件。");
+
+            // A scan with no dialogue is valid. Never publish a BOM-only file over
+            // a previous export, including a previously matched official track.
+            if (entries.Count == 0)
+            {
+                Common.Logger.Log.Warn($"未识别到字幕，未写入任何文件。请检查识别区域和最短时长。目标文件 {origin}");
+                return;
+            }
+            if (!entries.Any(entry => !string.IsNullOrWhiteSpace(entry.Text)))
+                throw new InvalidDataException("没有可导出的原文，请检查识别结果。");
+            if (official != null && !entries.Any(entry => !string.IsNullOrWhiteSpace(entry.OfficialText)))
+            {
+                Common.Logger.Log.Warn($"没有匹配到官方字幕，未更新 {official}。请检查游戏和语言包。");
+                official = null;
+            }
+
+            string suffix = "." + Guid.NewGuid().ToString("N");
+            string first = origin + suffix + ".tmp";
+            string second = official == null ? null : official + suffix + ".tmp";
+            string backup = origin + suffix + ".bak";
             try
             {
-                // Ensure the ROI is valid
-                capture.Read(currentFrame);
-                var validRoi = new OpenCvSharp.Rect(
-                    Math.Max(0, _ocrRegion.X),
-                    Math.Max(0, _ocrRegion.Y),
-                    Math.Min(_ocrRegion.Width, currentFrame.Width - _ocrRegion.X),
-                    Math.Min(_ocrRegion.Height, currentFrame.Height - _ocrRegion.Y)
-                );
-                // Reset back to the beginning
-                capture.Set(VideoCaptureProperties.PosFrames, 0);
+                WriteTrack(first, entries, false, cancellation);
+                if (second != null) WriteTrack(second, entries, true, cancellation);
 
-                for (long frameIdx = 0; frameIdx < maxFrameToProcess; frameIdx += step)
+                bool existed = File.Exists(origin);
+                // Both writers have flushed and closed. Once the first file is
+                // published, finish the pair or roll back on I/O failure.
+                cancellation.ThrowIfCancellationRequested();
+                if (existed) File.Replace(first, origin, backup);
+                else File.Move(first, origin);
+                try
                 {
-                    // 1. Read the frame
-                    if (frameIdx > 0)
+                    if (second != null)
                     {
-                        // Skip step-1 frames
-                        for (int i = 0; i < step - 1; i++)
-                        {
-                            capture.Grab(); // Grab 比 Read 快得多，因为它只解压不解码像素
-                        }
-                    }
-                    if (!capture.Read(currentFrame) || currentFrame.Empty()) break;
-                    double currentTime = capture.PosMsec / 1000.0;
-                    if (currentTime > maxDuration) break;
-
-                    // 2. Crop ROI
-                    roiFrame = ReplaceRoiFrame(roiFrame, currentFrame, validRoi);
-
-                    // 3. Image preprocessing (key optimization)
-                    // Convert the image into a binary form that is easy to compare, filtering out background interference
-                    PreProcessFrame(roiFrame, currentProcessed);
-
-                    // 4. Difference detection
-                    bool isStable = false;
-
-                    if (lastProcessed != null)
-                    {
-                        // Compute difference: compare only white pixels in the binarized image (i.e., subtitle region)
-                        Cv2.Absdiff(currentProcessed, lastProcessed, diffFrame);
-
-                        // Count differing pixels
-                        int nonZero = Cv2.CountNonZero(diffFrame);
-                        double changeRatio = (double)nonZero / (validRoi.Width * validRoi.Height);
-
-                        // If the change ratio is small, subtitles are likely unchanged (or a solid black background remains unchanged)
-                        if (changeRatio < (1.0 - SimilarityThreshold))
-                        {
-                            isStable = true;
-                        }
-                    }
-                    else
-                    {
-                        // First frame: treat as unstable and initialize
-                        isStable = false;
-                    }
-
-                    // 5. State machine logic
-                    if (isStable)
-                    {
-                        // Detected a still frame (subtitles may be showing)
-                        if (stableStartTime < 0)
-                        {
-                            // Stability just started
-                            stableStartTime = lastTime;
-                            stableFrameCount = 0;
-                            // Backup this frame for OCR (keep color image for better OCR accuracy)
-                            pendingStableFrame?.Dispose();
-                            pendingStableFrame = roiFrame.Clone();
-                        }
-                        stableFrameCount++;
-                    }
-                    else
-                    {
-                        // Frame changed (subtitle appears, disappears, or switches)
-
-                        // Check whether there was a stable subtitle segment before
-                        if (stableStartTime >= 0)
-                        {
-                            double durationMs = (lastTime - stableStartTime) * 1000;
-                            // Only consider it if the stability lasted long enough and the frame contained content (exclude pure-black to pure-black situations)
-                            // Simple heuristic: if pendingStableFrame is all black or too dark, it is likely not subtitles
-                            if (durationMs >= _minDurationMs && pendingStableFrame != null)
-                            {
-                                // === Trigger OCR ===
-                                string text = PerformOcr(engine, pendingStableFrame);
-
-                                if (!string.IsNullOrWhiteSpace(text))
-                                {
-                                    var newEntry = AddOrMergeSubtitle(srtEntries, text, stableStartTime, lastTime);
-                                    ocrCount++;
-                                    Console.Write("+"); // Recognition succeeded
-
-                                    // Report progress (including latest subtitle)
-                                    if (progress != null)
-                                    {
-                                        var elapsed = stopWatch.Elapsed.TotalSeconds;
-                                        var speedRatio = elapsed > 0 ? currentTime / elapsed : 1.0;
-                                        progress.Report(new ProgressInfo
-                                        {
-                                            CurrentTime = currentTime,
-                                            TotalTime = maxDuration,
-                                            SpeedRatio = speedRatio,
-                                            LatestSubtitle = newEntry,
-                                            IsFinished = false
-                                        });
-                                    }
-                                }
-                                else
-                                {
-                                    Console.Write("."); // OCR result empty (may be a misdetected stable segment)
-                                }
-                            }
-
-                            // Reset state
-                            stableStartTime = -1;
-                            stableFrameCount = 0;
-                            pendingStableFrame?.Dispose();
-                            pendingStableFrame = null;
-                        }
-                    }
-
-                    // Update previous frame
-                    if (lastProcessed == null) lastProcessed = new Mat();
-                    currentProcessed.CopyTo(lastProcessed);
-                    lastTime = currentTime;
-                    processedCount++;
-
-                    // Periodically report progress (after processing a certain number of frames or time interval)
-                    if (progress != null && processedCount % 10 == 0)
-                    {
-                        var elapsed = stopWatch.Elapsed.TotalSeconds;
-                        var speedRatio = elapsed > 0 ? currentTime / elapsed : 1.0;
-                        progress.Report(new ProgressInfo
-                        {
-                            CurrentTime = currentTime,
-                            TotalTime = maxDuration,
-                            SpeedRatio = speedRatio,
-                            LatestSubtitle = null,
-                            IsFinished = false
-                        });
+                        if (File.Exists(official)) File.Replace(second, official, null);
+                        else File.Move(second, official);
                     }
                 }
-
-                // Finalization: handle the last subtitle segment
-                if (stableStartTime >= 0 && pendingStableFrame != null)
+                catch (Exception writeError)
                 {
-                    double durationMs = (lastTime - stableStartTime) * 1000;
-                    if (durationMs >= _minDurationMs)
+                    try
                     {
-                        string text = PerformOcr(engine, pendingStableFrame);
-                        if (!string.IsNullOrWhiteSpace(text))
-                        {
-                            var newEntry = AddOrMergeSubtitle(srtEntries, text, stableStartTime, lastTime);
-                            ocrCount++;
-
-                            // Report progress
-                            if (progress != null)
-                            {
-                                var elapsed = stopWatch.Elapsed.TotalSeconds;
-                                var speedRatio = elapsed > 0 ? lastTime / elapsed : 1.0;
-                                progress.Report(new ProgressInfo
-                                {
-                                    CurrentTime = lastTime,
-                                    TotalTime = maxDuration,
-                                    SpeedRatio = speedRatio,
-                                    LatestSubtitle = newEntry,
-                                    IsFinished = false
-                                });
-                            }
-                        }
+                        if (existed) File.Replace(backup, origin, null);
+                        else File.Delete(origin);
                     }
+                    catch (Exception rollbackError)
+                    {
+                        throw new IOException($"字幕保存和回滚均失败，请检查 {origin} 和备份 {backup}。",
+                            new AggregateException(writeError, rollbackError));
+                    }
+                    throw;
                 }
+                if (existed) Cleanup(backup);
             }
             finally
             {
-                lastProcessed?.Dispose();
-                pendingStableFrame?.Dispose();
-                currentFrame?.Dispose();
-                roiFrame?.Dispose();
-                currentProcessed?.Dispose();
-                diffFrame?.Dispose();
-            }
-
-            stopWatch.Stop();
-            Console.WriteLine($"\nProcessing completed. Time: {stopWatch.Elapsed.TotalSeconds:F1}s");
-            Console.WriteLine($"Scanned frames: {processedCount}, OCR count: {ocrCount}, Subtitle count: {srtEntries.Count}");
-
-            WriteSrtFile(outputSrtPath, srtEntries);
-
-            // Report completion
-            if (progress != null)
-            {
-                var elapsed = stopWatch.Elapsed.TotalSeconds;
-                var speedRatio = elapsed > 0 ? maxDuration / elapsed : 1.0;
-                progress.Report(new ProgressInfo
-                {
-                    CurrentTime = maxDuration,
-                    TotalTime = maxDuration,
-                    SpeedRatio = speedRatio,
-                    LatestSubtitle = null,
-                    IsFinished = true
-                });
-            }
-            return srtEntries;
-        }
-
-        /// <summary>
-        /// Preprocess a frame: convert it to a binary image containing only subtitle outlines, masking background interference.
-        /// </summary>
-        private void PreProcessFrame(Mat src, Mat dst)
-        {
-            // 1. Convert to grayscale
-            if (src.Channels() == 3)
-                Cv2.CvtColor(src, dst, ColorConversionCodes.BGR2GRAY);
-            else
-                src.CopyTo(dst);
-
-            // 2. Binarization (key step)
-            // Assume subtitles are white and the background is darker.
-            // Set threshold to 180: only pixels with brightness above 180 (subtitles) remain white, others become black.
-            // This way, as long as the background brightness does not exceed 180, it becomes black and will not create differences.
-            Cv2.Threshold(dst, dst, SubtitleBrightnessThreshold, 255, ThresholdTypes.Binary);
-
-        }
-
-        private string PerformOcr(PaddleOCREngine engine, Mat mat)
-        {
-            try
-            {
-                // OCR works best on the original image (color or grayscale); avoid using the binarized image because the OCR engine will handle preprocessing itself.
-                var result = engine.DetectTextFromMat(mat);
-                return result?.Text?.Trim();
-            }
-            catch (Exception)
-            {
-                return null;
+                Cleanup(first);
+                if (second != null) Cleanup(second);
             }
         }
 
-        private SrtEntry AddOrMergeSubtitle(List<SrtEntry> entries, string text, double start, double end)
+        private static void Cleanup(string path)
         {
-            if (entries.Count > 0)
-            {
-                var last = entries[entries.Count - 1];
-
-                // 1. If text is exactly the same, merge
-                if (last.Text == text)
-                {
-                    last.EndTime = TimeSpan.FromSeconds(end);
-                    return last;
-                }
-
-                // 2. If text is highly similar and times overlap or are adjacent, merge
-                // Calculate time gap
-                double gap = start - last.EndTime.TotalSeconds;
-                int lastLength = last.Text.Length;
-                int currentLength = text.Length;
-                // Relax gap threshold to 2.0 seconds, allowing merging of slightly more distant similar texts
-                if (gap < 2.0 && CalculateLevenshteinSimilarity(last.Text, text.Substring(0, Math.Min(lastLength, currentLength))) > 0.8)
-                {
-                    // For similar texts, keep the longer one
-                    if (currentLength > lastLength) last.Text = text;
-                    last.EndTime = TimeSpan.FromSeconds(end);
-                    return last;
-                }
-            }
-
-            var newEntry = new SrtEntry
-            {
-                Index = entries.Count + 1,
-                StartTime = TimeSpan.FromSeconds(start),
-                EndTime = TimeSpan.FromSeconds(end),
-                Text = text
-            };
-            entries.Add(newEntry);
-            return newEntry;
+            try { File.Delete(path); }
+            catch (Exception ex) { Common.Logger.Log.Warn($"无法清理字幕临时文件 {path}: {ex.Message}"); }
         }
 
-        private double CalculateLevenshteinSimilarity(string s1, string s2)
+        private static void WriteTrack(string path, IReadOnlyCollection<SrtEntry> entries, bool official,
+            CancellationToken cancellation)
         {
-            if (string.IsNullOrEmpty(s1) || string.IsNullOrEmpty(s2)) return 0;
-            int len1 = s1.Length;
-            int len2 = s2.Length;
-            var d = new int[len1 + 1, len2 + 1];
-            for (int i = 0; i <= len1; i++) d[i, 0] = i;
-            for (int j = 0; j <= len2; j++) d[0, j] = j;
-            for (int i = 1; i <= len1; i++)
-            {
-                for (int j = 1; j <= len2; j++)
-                {
-                    int cost = (s1[i - 1] == s2[j - 1]) ? 0 : 1;
-                    d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1), d[i - 1, j - 1] + cost);
-                }
-            }
-            return 1.0 - (double)d[len1, len2] / Math.Max(len1, len2);
-        }
-
-        private void WriteSrtFile(string path, List<SrtEntry> entries)
-        {
+            cancellation.ThrowIfCancellationRequested();
             using var writer = new StreamWriter(path, false, Encoding.UTF8);
-            for (int i = 0; i < entries.Count; i++)
+            int index = 1;
+            foreach (var entry in entries)
             {
-                var entry = entries[i];
-                writer.WriteLine(i + 1);
-                writer.WriteLine($"{entry.StartTime:hh\\:mm\\:ss\\,fff} --> {entry.EndTime:hh\\:mm\\:ss\\,fff}");
-                writer.WriteLine(entry.Text);
+                cancellation.ThrowIfCancellationRequested();
+                string text = official ? entry.OfficialText : entry.Text;
+                if (string.IsNullOrWhiteSpace(text)) continue;
+                writer.WriteLine(index++);
+                writer.WriteLine($"{Timestamp(entry.StartTime)} --> {Timestamp(entry.EndTime)}");
+                writer.WriteLine(text);
                 writer.WriteLine();
             }
         }
+
+        private static string Timestamp(TimeSpan time) =>
+            $"{(long)time.TotalHours:D2}:{time.Minutes:D2}:{time.Seconds:D2},{time.Milliseconds:D3}";
 
         public void Dispose()
         {
@@ -506,7 +615,9 @@ namespace GI_Subtitles.Services.Video
                 Console.WriteLine("\nStart extracting subtitles...");
 
                 // Process video
-                processor.GenerateSrt(engine, srtPath);
+                var entries = processor.GenerateSrt(engine, srtPath);
+                if (entries.Count == 0)
+                    throw new InvalidDataException("未识别到字幕，未写入文件。请检查视频识别区域和最短时长。");
 
                 // Stop timing
                 stopwatch.Stop();

@@ -19,12 +19,13 @@ namespace GI_Subtitles.Core.Overlay
                 throw new ArgumentNullException(nameof(config));
             }
 
+            string game = NormalizeGame(selectedGame);
             if (!config.Contains(LayoutsConfigKey))
             {
-                var captured = CaptureGlobal(config);
+                var captured = CaptureGlobal(config, game);
                 var layouts = new Dictionary<string, OverlayLayoutRecord>(StringComparer.Ordinal)
                 {
-                    [NormalizeGame(selectedGame)] = captured
+                    [game] = captured
                 };
 
                 // Keep the legacy keys as a recoverable backup. The migration
@@ -35,7 +36,7 @@ namespace GI_Subtitles.Core.Overlay
                 config.Set(MigrationVersionConfigKey, CurrentMigrationVersion);
                 Logger.Log.Info(
                     "[OverlayLayout] migrated global settings: game="
-                    + NormalizeGame(selectedGame)
+                    + game
                     + " pairs=" + captured.RegionPairs.Count
                     + " legacyPrimary=" + IsValidLegacyRegion(captured.Legacy?.Region)
                     + " legacySecond=" + IsValidLegacyRegion(captured.Legacy?.Region2));
@@ -50,9 +51,8 @@ namespace GI_Subtitles.Core.Overlay
             var existingLayouts = config.Get<Dictionary<string, OverlayLayoutRecord>>(
                 LayoutsConfigKey,
                 null) ?? new Dictionary<string, OverlayLayoutRecord>(StringComparer.Ordinal);
-            string game = NormalizeGame(selectedGame);
             existingLayouts.TryGetValue(game, out OverlayLayoutRecord existing);
-            OverlayLayoutRecord globalBackup = CaptureGlobal(config);
+            OverlayLayoutRecord globalBackup = CaptureGlobal(config, game);
             bool recovered = existing != null
                 && !HasMeaningfulLayout(existing)
                 && HasMeaningfulLayout(globalBackup);
@@ -123,9 +123,12 @@ namespace GI_Subtitles.Core.Overlay
             return string.IsNullOrWhiteSpace(gameName) ? "Genshin" : gameName;
         }
 
-        private static OverlayLayoutRecord CaptureGlobal(IConfigMap config)
+        private static OverlayLayoutRecord CaptureGlobal(IConfigMap config, string game)
         {
             ReadPad(config, out int padVertical, out int padHorizontal);
+            // Only Genshin exposed these controls before game-specific layouts.
+            // Never import its global opt-in or display rectangle into another game.
+            bool legacyChoices = string.Equals(game, "Genshin", StringComparison.Ordinal);
             return new OverlayLayoutRecord
             {
                 RegionPairs = config.Get<List<RegionPairRecord>>(ConfigRegionPairStore.PairsConfigKey, null)
@@ -134,10 +137,11 @@ namespace GI_Subtitles.Core.Overlay
                 NextPairId = config.Get(ConfigRegionPairStore.NextPairIdConfigKey, 0),
                 DarkScreenDisplay = config.Get<OverlayRect>(ConfigRegionPairStore.DarkScreenDisplayConfigKey, null)
                     ?? OverlayRect.Invalid,
-                DialogueOptionDisplay = config.Get<OverlayRect>(ConfigRegionPairStore.DialogueOptionDisplayConfigKey, null)
-                    ?? OverlayRect.Invalid,
+                DialogueOptionDisplay = legacyChoices
+                    ? config.Get<OverlayRect>(ConfigRegionPairStore.DialogueOptionDisplayConfigKey, null) ?? OverlayRect.Invalid
+                    : OverlayRect.Invalid,
                 RecognizeDarkScreenSubtitles = config.Get(ConfigRegionPairStore.DarkScreenScanConfigKey, true),
-                RecognizeDialogueOptions = config.Get(ConfigRegionPairStore.DialogueOptionScanConfigKey, false),
+                RecognizeDialogueOptions = legacyChoices && config.Get(ConfigRegionPairStore.DialogueOptionScanConfigKey, false),
                 Legacy = new LegacyRegionSlots
                 {
                     Region = config.Get("Region", string.Empty),
