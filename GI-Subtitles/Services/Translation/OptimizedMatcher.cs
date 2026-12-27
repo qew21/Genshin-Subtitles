@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using GI_Subtitles.Common;
 using GI_Subtitles.Models;
 
@@ -15,6 +16,7 @@ namespace GI_Subtitles.Services.Translation
         // Use long hash as key to avoid creating millions of string objects
         private readonly Dictionary<long, List<int>> _ngramIndex;
         private readonly int[] _shortKeysIndices;
+        private readonly ILookup<int, int> _subtitlePrefixes;
         private readonly Dictionary<string, string> ContentDict;
         private const int MaxPrefixMatchLengthFactor = 2;
 
@@ -115,6 +117,7 @@ namespace GI_Subtitles.Services.Translation
             foreach (var postings in _ngramIndex.Values) postings.TrimExcess();
             _ngramIndex = new Dictionary<long, List<int>>(_ngramIndex);
             _shortKeysIndices = shortKeysList.ToArray();
+            _subtitlePrefixes = IndexSubtitlePrefixes();
             Loaded = true;
         }
 
@@ -132,6 +135,7 @@ namespace GI_Subtitles.Services.Translation
             _shortKeysIndices = shortKeysIndices ?? throw new ArgumentNullException(nameof(shortKeysIndices));
             isEng = isEnglish;
             _ngramSize = ngramSize;
+            _subtitlePrefixes = IndexSubtitlePrefixes();
             Loaded = true;
         }
 
@@ -141,31 +145,81 @@ namespace GI_Subtitles.Services.Translation
         internal Dictionary<string, string> ContentDictionary => ContentDict;
         internal int NgramSize => _ngramSize;
 
-        internal bool HasUniqueSubtitlePrefix(string visibleBody, string matchedKey)
+        internal static string SubtitleLetters(string text)
         {
-            string prefix = NormalizeInput(visibleBody, isEng);
+            var letters = new StringBuilder(text.Length);
+            foreach (char c in text.Normalize(NormalizationForm.FormKC))
+                if (char.IsLetterOrDigit(c)) letters.Append(char.ToUpperInvariant(c));
+            return letters.ToString();
+        }
+
+        // Given a settled, imperfect OCR line, align its end to the source
+        // before testing uniqueness. An inserted glyph must not count as
+        // evidence for the first unseen character of a branching sentence.
+        internal static int AlignSubtitlePrefix(string visible, string source, out int distance)
+        {
+            int common = 0;
+            while (common < visible.Length && common < source.Length && visible[common] == source[common])
+                common++;
+            int remaining = visible.Length - common;
+            int[] edits = new int[remaining + 1];
+            for (int i = 0; i <= remaining; i++) edits[i] = i;
+            distance = remaining;
+            int best = common;
+            for (int j = common; j < source.Length && j - visible.Length < distance; j++)
+            {
+                int diagonal = edits[0]++;
+                for (int i = 1; i <= remaining; i++)
+                {
+                    int old = edits[i];
+                    edits[i] = Math.Min(Math.Min(old, edits[i - 1]) + 1,
+                        diagonal + (visible[common + i - 1] == source[j] ? 0 : 1));
+                    diagonal = old;
+                }
+                if (edits[remaining] < distance)
+                {
+                    distance = edits[remaining];
+                    best = j + 1;
+                }
+            }
+            return best;
+        }
+
+        // The ordinary search index keeps Chinese punctuation. A gram spanning
+        // a missing comma could therefore hide the other branch. Index just
+        // the first significant letters of each line, also on cache loads.
+        private ILookup<int, int> IndexSubtitlePrefixes() =>
+            Enumerable.Range(0, _entries.Length).ToLookup(i =>
+                SubtitleBucket(_entries[i].OriginalKey.Normalize(NormalizationForm.FormKC)));
+
+        private int SubtitleBucket(string normalized)
+        {
+            int hash = 0, count = 0;
+            foreach (char c in normalized)
+            {
+                if (!char.IsLetterOrDigit(c)) continue;
+                hash = unchecked(hash * 397 + char.ToUpperInvariant(c));
+                if (++count == _ngramSize) break;
+            }
+            return hash & 0x3fff; // Bound bucket count, then verify the complete prefix below.
+        }
+
+        internal bool HasUniqueSubtitlePrefix(string prefix, string matchedKey)
+        {
             if (prefix.Length < _ngramSize) return false;
-
-            // Every exact continuation must occur in the rarest posting list.
-            // Include longer lines that the fuzzy matcher's length guard skips.
-            List<int> candidates = null;
-            for (int i = 0; i <= prefix.Length - _ngramSize; i++)
+            foreach (int id in _subtitlePrefixes[SubtitleBucket(prefix)])
             {
-                long hash = GetNgramHash(prefix, i, _ngramSize);
-                if (!_ngramIndex.TryGetValue(hash, out var ids)) return false;
-                if (candidates == null || ids.Count < candidates.Count) candidates = ids;
-                if (candidates.Count == 1) break;
+                string candidate = _entries[id].OriginalKey;
+                if (string.Equals(candidate, matchedKey, StringComparison.Ordinal)) continue;
+                int index = 0;
+                foreach (char c in candidate.Normalize(NormalizationForm.FormKC))
+                {
+                    if (!char.IsLetterOrDigit(c)) continue;
+                    if (char.ToUpperInvariant(c) != prefix[index]) break;
+                    if (++index == prefix.Length) return false;
+                }
             }
-
-            bool found = false;
-            foreach (int id in candidates)
-            {
-                ref readonly var entry = ref _entries[id];
-                if (!entry.NormalizedKey.StartsWith(prefix, StringComparison.Ordinal)) continue;
-                if (!string.Equals(entry.OriginalKey, matchedKey, StringComparison.Ordinal)) return false;
-                found = true;
-            }
-            return found;
+            return true;
         }
 
         public string FindClosestMatch(string input, out string Key)

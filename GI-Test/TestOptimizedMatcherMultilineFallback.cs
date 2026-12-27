@@ -9,6 +9,66 @@ namespace GI_Test
     public class TestOptimizedMatcherMultilineFallback
     {
         [TestMethod]
+        [DataRow("The traln is about to depart from the station")]
+        [DataRow("Station attendant\nThe traln is about to\ndepart from the station")]
+        [DataRow("The train is about to depart from the stationx")]
+        [DataRow("The train is about to depart from the staton")]
+        public void SettledNoisyPrefixStillNeedsADistinguishingWord(string ocr)
+        {
+            const string common = "The train is about to depart from the station";
+            const string right = common + " so please step away from the doors.";
+            var matcher = new OptimizedMatcher(new Dictionary<string, string>
+            {
+                { common + " so please board at once.", "board" },
+                { right, "step away" }
+            }, "EN");
+            matcher.FindMatchWithHeaderSeparated(ocr, out string key);
+            Assert.IsFalse(string.IsNullOrEmpty(key));
+            Assert.IsFalse(MainWindow.CanApplySubtitleMatch(ocr, key, matcher, true));
+            string distinct = ocr + " so please step";
+            matcher.FindMatchWithHeaderSeparated(distinct, out key);
+            Assert.AreEqual(right, key);
+            Assert.IsTrue(MainWindow.CanApplySubtitleMatch(distinct, key, matcher, true));
+        }
+
+        [TestMethod]
+        public void DifferentCommaPositionsAndLongBranchesCannotBeCorrectedToAShorterChoice()
+        {
+            const string common = "请所有乘客注意下一班列车即将";
+            const string shorter = common + "进站，请您注意安全。";
+            const string longer = "请所有乘客注意，下一班列车即将离站，请您注意列车与您之间的安全距离并照顾好身边的小孩。";
+            var matcher = new OptimizedMatcher(new Dictionary<string, string>
+            {
+                { shorter, "arrive" }, { longer, "leave" }
+            }, "CHS");
+            foreach (string visible in new[] { common, common + "离站，请您" })
+            {
+                matcher.FindMatchWithHeaderSeparated(visible, out string key);
+                Assert.AreEqual(shorter, key);
+                Assert.IsFalse(MainWindow.CanApplySubtitleMatch(visible, key, matcher, true));
+            }
+            Assert.IsTrue(MainWindow.CanApplySubtitleMatch(longer, longer, matcher, true));
+        }
+
+        [TestMethod]
+        public void MissingChinesePunctuationDoesNotHideUniqueContinuation()
+        {
+            const string key = "请所有乘客注意，下一班列车即将进站，请做好上车准备。";
+            var matcher = new OptimizedMatcher(new Dictionary<string, string>
+            {
+                { key, "board" },
+                { "请所有乘客注意下一班列车即将离站。", "leave" }
+            }, "CHS");
+            const string partial = "请所有乘客注意下一班列车即将";
+            Assert.IsFalse(MainWindow.CanApplySubtitleMatch(partial, key, matcher, true));
+            const string unique = partial + "进站，请做好上车准";
+            matcher.FindMatchWithHeaderSeparated(unique, out string matched);
+            Assert.AreEqual(key, matched);
+            Assert.IsTrue(MainWindow.CanApplySubtitleMatch(unique, matched, matcher, true));
+            Assert.IsTrue(MainWindow.CanApplySubtitleMatch(unique, matched, matcher, false));
+        }
+
+        [TestMethod]
         public void PrefixCheckIncludesLongerContinuationsEvenWhenShorterKeyIsExact()
         {
             const string shortKey = "Please mind the gap.";

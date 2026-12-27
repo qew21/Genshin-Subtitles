@@ -4821,7 +4821,7 @@ namespace GI_Subtitles.Views
         {
             if (matcher == null || string.IsNullOrWhiteSpace(recognizedText) ||
                 string.IsNullOrWhiteSpace(matchedSourceText)) return false;
-            string matched = NormalizeProvisionalSubtitleText(matchedSourceText);
+            string matched = OptimizedMatcher.SubtitleLetters(matchedSourceText);
             if (!stableFrame && matched.Length < 12) return false;
             int minimumLength = Math.Max(12, (int)Math.Ceiling(matched.Length * 0.75));
             if (matched.Length >= 48)
@@ -4830,37 +4830,39 @@ namespace GI_Subtitles.Views
             // Exclude speaker lines. A short pause in a typewriter effect can look
             // stable while several different sentences still share the visible body.
             string[] lines = recognizedText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            int alignedLength = 0;
+            string alignedBody = null;
+            double bestError = 0.40; // Same relative tolerance as FindClosestMatch.
             for (int start = 0; start < lines.Length; start++)
             {
                 string body = start == 0 ? recognizedText : string.Concat(lines.Skip(start));
-                string prefix = NormalizeProvisionalSubtitleText(body);
-                if (prefix.Length == 0 || !matched.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                string prefix = OptimizedMatcher.SubtitleLetters(body);
+                if (prefix.Length == 0) continue;
+                if (!matched.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    if (!stableFrame || prefix.Length < matcher.NgramSize) continue;
+                    int length = OptimizedMatcher.AlignSubtitlePrefix(prefix, matched, out int edits);
+                    double error = (double)edits / prefix.Length;
+                    if (error <= bestError && length >= matcher.NgramSize)
+                    {
+                        alignedLength = length;
+                        alignedBody = prefix;
+                        bestError = error;
+                    }
+                    continue;
+                }
                 if (stableFrame && prefix.Length == matched.Length) return true;
                 if (!stableFrame && prefix.Length < minimumLength) return false;
-                return matcher.HasUniqueSubtitlePrefix(body, matchedSourceText);
+                return matcher.HasUniqueSubtitlePrefix(prefix, matchedSourceText);
             }
-            // OCR corrections that are not exact prefixes require a settled frame.
-            return stableFrame;
-        }
-
-        private static string NormalizeProvisionalSubtitleText(string text)
-        {
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                return string.Empty;
-            }
-
-            string normalized = text.Normalize(NormalizationForm.FormKC);
-            var builder = new StringBuilder(normalized.Length);
-            foreach (char character in normalized)
-            {
-                if (char.IsLetterOrDigit(character))
-                {
-                    builder.Append(char.ToUpperInvariant(character));
-                }
-            }
-
-            return builder.ToString();
+            // Keep settled whole-line and non-prefix matches (e.g. clipped
+            // text). A plausible partial line still needs a unique continuation.
+            if (!stableFrame || alignedBody == null) return stableFrame;
+            // A longer key may be excluded by the fuzzy matcher's length
+            // guard even though it matches every visible character.
+            return matcher.HasUniqueSubtitlePrefix(alignedBody, matchedSourceText) &&
+                (alignedLength == matched.Length ||
+                 matcher.HasUniqueSubtitlePrefix(matched.Substring(0, alignedLength), matchedSourceText));
         }
 
         internal static bool TryMatchOcrText(
