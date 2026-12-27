@@ -143,7 +143,7 @@ namespace GI_Test
                     Assert.AreEqual(1, entries.Count);
                     StringAssert.Contains(File.ReadAllText(first), "00:00:00,900 --> 00:00:01,000");
                     StringAssert.Contains(File.ReadAllText(first), "Last frame");
-                    Assert.AreEqual("", File.ReadAllText(second));
+                    Assert.AreEqual("previous translation", File.ReadAllText(second));
                 }
             }
             finally
@@ -151,6 +151,90 @@ namespace GI_Test
                 File.Delete(path);
                 File.Delete(first);
                 File.Delete(second);
+            }
+        }
+
+        [TestMethod]
+        public void EmptyScanLeavesBothTracksUntouchedAndDoesNotPublishBlankFiles()
+        {
+            string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".avi");
+            string first = path + ".srt", second = path + ".official.srt";
+            try
+            {
+                WriteVideo(path, 320, 180);
+                File.WriteAllText(first, "previous");
+                File.WriteAllText(second, "previous translation");
+                using (var processor = new VideoProcessor(path, new Rectangle(0, 0, 320, 180), 10, 1))
+                {
+                    var entries = processor.Extract(frame => "  ", first, officialPath: second);
+                    Assert.IsTrue(processor.Attempts > 0);
+                    Assert.AreEqual(0, entries.Count);
+                    Assert.AreEqual("previous", File.ReadAllText(first));
+                    Assert.AreEqual("previous translation", File.ReadAllText(second));
+                    File.Delete(first);
+                    File.Delete(second);
+                    VideoProcessor.WriteTracks(first, second, entries);
+                    Assert.IsFalse(File.Exists(first));
+                    Assert.IsFalse(File.Exists(second));
+                    entries.Add(new SrtEntry { Text = "Original", OfficialText = "  " });
+                    VideoProcessor.WriteTracks(first, second, entries);
+                    StringAssert.Contains(File.ReadAllText(first), "Original");
+                    Assert.IsFalse(File.Exists(second));
+                }
+            }
+            finally
+            {
+                File.Delete(path);
+                File.Delete(first);
+                File.Delete(second);
+            }
+        }
+
+        [TestMethod]
+        public void DimRepliesUnderTheSameSpeakerReachOcrAsTwoFullFrames()
+        {
+            string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".avi");
+            string first = path + ".srt";
+            try
+            {
+                using (var writer = new VideoWriter(path, VideoCaptureAPIs.OPENCV_MJPEG, FourCC.FromString("MJPG"),
+                    10, new OpenCvSharp.Size(400, 100)))
+                using (var frame = new Mat(100, 400, MatType.CV_8UC3, Scalar.Black))
+                {
+                    Assert.IsTrue(writer.IsOpened());
+                    for (int i = 0; i < 40; i++)
+                    {
+                        frame.SetTo(Scalar.Black);
+                        Cv2.PutText(frame, "Station attendant", new OpenCvSharp.Point(16, 30),
+                            HersheyFonts.HersheySimplex, 0.9, Scalar.All(180), 2);
+                        Cv2.PutText(frame, i < 20 ? "Yes" : "No!", new OpenCvSharp.Point(16, 82),
+                            HersheyFonts.HersheySimplex, 1, Scalar.All(180), 2);
+                        writer.Write(frame);
+                    }
+                }
+                using (var processor = new VideoProcessor(path, new Rectangle(0, 0, 400, 100)))
+                {
+                    var entries = processor.Extract(frame =>
+                    {
+                        Assert.AreEqual(100, frame.Height);
+                        Assert.AreEqual(400, frame.Width);
+                        // Distinguish the two decoded images without a language model.
+                        using (var letter = new Mat(frame, new Rect(16, 70, 8, 13)))
+                            return Cv2.Mean(letter).Val0 < 20 ? "Station attendant\nYes" : "Station attendant\nNo!";
+                    }, first);
+                    Assert.AreEqual(2, entries.Count);
+                    Assert.AreEqual(2, processor.Attempts);
+                    Assert.AreEqual("Station attendant\nYes", entries[0].Text);
+                    Assert.AreEqual("Station attendant\nNo!", entries[1].Text);
+                    Assert.AreEqual(TimeSpan.FromSeconds(2), entries[0].EndTime);
+                    Assert.AreEqual(entries[0].EndTime, entries[1].StartTime);
+                    Assert.AreEqual(TimeSpan.FromSeconds(4), entries[1].EndTime);
+                }
+            }
+            finally
+            {
+                File.Delete(path);
+                File.Delete(first);
             }
         }
 

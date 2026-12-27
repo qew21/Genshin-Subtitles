@@ -51,9 +51,48 @@ namespace GI_Subtitles.Services.Video
             _detectionFps = 1.0 / intervalSeconds;
         }
 
-        // Round absolute sample positions, not a fixed stride. This avoids drift at 23.976/29.97 fps.
-        internal static long SampleIndex(int sample, double fps, double rate) =>
-            (long)Math.Round(sample * (fps / Math.Min(fps, rate)));
+        // PosMsec is an integer in OpenCvSharp. Get preserves the fractional
+        // milliseconds needed at frame boundaries (e.g. 1000/60 ms).
+        internal static double FrameSeconds(VideoCapture capture) =>
+            capture.Get(VideoCaptureProperties.PosMsec) / 1000.0;
+
+        internal sealed class SampleClock
+        {
+            private readonly double _fps, _rate;
+            private double _previous = -1;
+            private double _next;
+            private bool _reportedMissingTime;
+
+            public SampleClock(double fps, double rate)
+            {
+                _fps = fps;
+                _rate = rate;
+            }
+
+            public bool Advance(double pts, out double seconds)
+            {
+                if (pts >= 0 && pts > _previous && !double.IsInfinity(pts))
+                    seconds = pts;
+                else
+                {
+                    // Some decoders report a constant zero or repeat the previous
+                    // PTS. Continue from the last decoded time, never index / fps.
+                    seconds = _previous < 0 ? 0 : _previous + 1 / _fps;
+                    if (!_reportedMissingTime)
+                    {
+                        Common.Logger.Log.Warn($"视频帧时间戳缺失或未递增，从 {seconds:F3} 秒起按 {_fps:F3} FPS 估算异常帧。");
+                        _reportedMissingTime = true;
+                    }
+                }
+                _previous = seconds;
+                // One frame per absolute time interval, even when the source
+                // switches frame rates or skips several intervals at once.
+                double slot = Math.Floor(seconds * _rate + 1e-7);
+                if (slot < _next) return false;
+                _next = slot + 1;
+                return true;
+            }
+        }
 
         public List<SrtEntry> GenerateSrt(PaddleOCREngine engine, string outputSrtPath,
             IProgress<ProgressInfo> progress = null, OptimizedMatcher matcher = null,
@@ -118,29 +157,29 @@ namespace GI_Subtitles.Services.Video
                 Report(end, entry);
             }
 
-            long next = 0;
-            double time = 0;
-            for (long index = 0; index < count && index / fps < duration; index++)
+            var clock = new SampleClock(fps, _detectionFps);
+            for (long index = 0; index < count; index++)
             {
                 cancellation.ThrowIfCancellationRequested();
                 if (!capture.Grab())
                     throw new InvalidDataException($"视频提前结束，无法读取第 {index + 1}/{count} 帧。");
-                if (index != next) continue;
+                bool sample = clock.Advance(FrameSeconds(capture), out double time);
+                if (_limitToFirstMinute && time >= 60)
+                {
+                    duration = 60;
+                    break;
+                }
+                if (time >= duration)
+                    duration = Math.Min(time + 1 / fps, _limitToFirstMinute ? 60 : double.MaxValue);
+                if (!sample) continue;
                 if (!capture.Retrieve(frame) || frame.Empty())
                     throw new InvalidDataException($"无法解码第 {index + 1} 帧。");
                 if (_ocrRegion.X < 0 || _ocrRegion.Y < 0 || _ocrRegion.Width <= 0 || _ocrRegion.Height <= 0 ||
                     _ocrRegion.Width > frame.Width - _ocrRegion.X || _ocrRegion.Height > frame.Height - _ocrRegion.Y)
                     throw new InvalidDataException("识别区域超出视频范围，请重新框选。");
-                double pts = capture.PosMsec / 1000;
-                // Some decoders return zero or stale timestamps after a valid PTS.
-                // Falling back to index/fps must never put a later frame before its predecessor.
-                double timestamp = pts > time && pts < duration ? pts : index / fps;
-                if (index > 0 && timestamp <= time)
-                    throw new InvalidDataException($"视频第 {index + 1} 帧时间戳异常，请转换为恒定帧率视频后重试。");
-                time = timestamp;
                 using var roi = new Mat(frame, _ocrRegion);
                 segment.Accept(roi, time, Flush);
-                next = SampleIndex(++Samples, fps, _detectionFps);
+                Samples++;
                 if (Samples % 10 == 0) Report(time);
             }
             Flush(duration);
@@ -196,9 +235,13 @@ namespace GI_Subtitles.Services.Video
         // additions extend a line; disappearance of the existing strokes signals a new line.
         internal sealed class SubtitleSegment : IDisposable
         {
+            private const double CutRatio = 0.42;
+            private readonly Mat _gray = new Mat();
             private readonly Mat _mask = new Mat();
             private readonly Mat _peakMask = new Mat();
             private readonly Mat _difference = new Mat();
+            private readonly Mat _peakRows = new Mat();
+            private readonly Mat _lostRows = new Mat();
             private readonly Mat _peak = new Mat();
             private readonly Mat _last = new Mat();
             private int _peakInk;
@@ -209,18 +252,32 @@ namespace GI_Subtitles.Services.Video
 
             public void Accept(Mat roi, double time, Action<double> flush)
             {
-                Cv2.CvtColor(roi, _mask, ColorConversionCodes.BGR2GRAY);
-                Cv2.Threshold(_mask, _mask, 220, 255, ThresholdTypes.Binary);
+                Cv2.CvtColor(roi, _gray, ColorConversionCodes.BGR2GRAY);
+                Cv2.Threshold(_gray, _mask, 220, 255, ThresholdTypes.Binary);
                 int ink = Cv2.CountNonZero(_mask);
                 int floor = Math.Max(8, roi.Width * roi.Height / 4000);
+                // Use local contrast when white strokes are absent. Mixing in
+                // background edges on ordinary white subtitles causes false cuts.
+                if (ink < floor)
+                {
+                    int side = Math.Max(9, (roi.Height / 12) | 1);
+                    Cv2.Blur(_gray, _difference, new Size(side, side));
+                    Cv2.Subtract(_gray, _difference, _difference);
+                    Cv2.Threshold(_difference, _difference, 72, 255, ThresholdTypes.Binary);
+                    // Reject saturated UI accents (e.g. a gold name above a blank line).
+                    Cv2.InRange(roi, Scalar.All(100), Scalar.All(255), _mask);
+                    Cv2.BitwiseAnd(_difference, _mask, _mask);
+                    ink = Cv2.CountNonZero(_mask);
+                }
                 if (Active)
                 {
-                    Cv2.Absdiff(_peakMask, _mask, _difference);
-                    int lost = (Cv2.CountNonZero(_difference) + _peakInk - ink) / 2;
+                    Cv2.Subtract(_peakMask, _mask, _difference);
+                    int lost = Cv2.CountNonZero(_difference);
                     // A cut to a bright scene can cover most of the old glyphs with white
                     // pixels, so lost strokes alone cannot detect a flash.
                     bool flash = ink > roi.Width * roi.Height * 0.25 && ink > _peakInk * 2;
-                    if (ink < floor || flash || lost > _peakInk * 0.42)
+                    if (ink < floor || flash || lost > _peakInk * CutRatio ||
+                        (FrameCount >= 2 && lost >= floor && ReplyChangedBelowSpeaker(floor)))
                     {
                         flush(time);
                         _peakInk = 0;
@@ -253,6 +310,43 @@ namespace GI_Subtitles.Services.Video
                 }
             }
 
+            private bool ReplyChangedBelowSpeaker(int floor)
+            {
+                // A long static name can outweigh every stroke of a short reply.
+                // Compare each occupied band independently; additions to a growing
+                // line don't count as lost strokes. Keep the whole ROI for recognition.
+                Cv2.Reduce(_peakMask, _peakRows, ReduceDimension.Column, ReduceTypes.Sum, MatType.CV_32S);
+                Cv2.Reduce(_difference, _lostRows, ReduceDimension.Column, ReduceTypes.Sum, MatType.CV_32S);
+                bool stableHeader = false;
+                int total = 0, lost = 0, height = 0;
+                for (int y = 0; y <= _peakRows.Rows; y++)
+                {
+                    int row = y < _peakRows.Rows ? _peakRows.At<int>(y, 0) : 0;
+                    if (row > 0)
+                    {
+                        total += row / 255;
+                        lost += _lostRows.At<int>(y, 0) / 255;
+                        height++;
+                        continue;
+                    }
+                    if (height >= 3 && total >= floor && stableHeader && lost > total * CutRatio)
+                    {
+                        // An isolated moving edge or a fading HUD isn't a second
+                        // reply. Require a text-shaped band and replacement strokes.
+                        using var oldLine = _peakMask.RowRange(y - height, y);
+                        using var newLine = _mask.RowRange(y - height, y);
+                        int width = Cv2.BoundingRect(oldLine).Width;
+                        int current = Cv2.CountNonZero(newLine);
+                        int added = current - (total - lost);
+                        if (width >= height / 2.0 && total >= width * height * 0.05 &&
+                            current >= floor && added > current * CutRatio) return true;
+                    }
+                    if (height >= 3 && total >= floor && lost <= total * 0.1) stableHeader = true;
+                    total = lost = height = 0;
+                }
+                return false;
+            }
+
             public SrtEntry Recognize(Func<Mat, SrtEntry> read, bool matching, Action retry)
             {
                 var best = read(_peak);
@@ -267,9 +361,12 @@ namespace GI_Subtitles.Services.Video
 
             public void Dispose()
             {
+                _gray.Dispose();
                 _mask.Dispose();
                 _peakMask.Dispose();
                 _difference.Dispose();
+                _peakRows.Dispose();
+                _lostRows.Dispose();
                 _peak.Dispose();
                 _last.Dispose();
             }
@@ -282,6 +379,21 @@ namespace GI_Subtitles.Services.Video
             if (official != null && string.Equals(Path.GetFullPath(origin), Path.GetFullPath(official),
                 StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("原文和官方字幕不能使用同一文件。");
+
+            // A scan with no dialogue is valid. Never publish a BOM-only file over
+            // a previous export, including a previously matched official track.
+            if (entries.Count == 0)
+            {
+                Common.Logger.Log.Warn($"未识别到字幕，未写入任何文件。请检查识别区域和最短时长。目标文件 {origin}");
+                return;
+            }
+            if (!entries.Any(entry => !string.IsNullOrWhiteSpace(entry.Text)))
+                throw new InvalidDataException("没有可导出的原文，请检查识别结果。");
+            if (official != null && !entries.Any(entry => !string.IsNullOrWhiteSpace(entry.OfficialText)))
+            {
+                Common.Logger.Log.Warn($"没有匹配到官方字幕，未更新 {official}。请检查游戏和语言包。");
+                official = null;
+            }
 
             string suffix = "." + Guid.NewGuid().ToString("N");
             string first = origin + suffix + ".tmp";
@@ -450,7 +562,9 @@ namespace GI_Subtitles.Services.Video
                 Console.WriteLine("\nStart extracting subtitles...");
 
                 // Process video
-                processor.GenerateSrt(engine, srtPath);
+                var entries = processor.GenerateSrt(engine, srtPath);
+                if (entries.Count == 0)
+                    throw new InvalidDataException("未识别到字幕，未写入文件。请检查视频识别区域和最短时长。");
 
                 // Stop timing
                 stopwatch.Stop();

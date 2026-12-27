@@ -14,12 +14,46 @@ namespace GI_Test
     public class TestSubtitleSampling
     {
         [TestMethod]
-        public void SamplingUsesSourceRateAndDoesNotAccumulateRoundingError()
+        public void SamplingUsesPresentationTimeAndDoesNotAccumulateRoundingError()
         {
-            Assert.AreEqual(12L, VideoProcessor.SampleIndex(1, 60, 5));
-            Assert.AreEqual(6L, VideoProcessor.SampleIndex(1, 30, 5));
-            Assert.AreEqual(29970L, VideoProcessor.SampleIndex(5000, 29.97, 5));
-            Assert.AreEqual(24L, VideoProcessor.SampleIndex(24, 24, 100));
+            foreach (double fps in new[] { 60, 30, 29.97, 23.976 })
+            {
+                var clock = new VideoProcessor.SampleClock(fps, 5);
+                int samples = 0;
+                for (int i = 0; i < fps * 1000; i++)
+                {
+                    if (!clock.Advance(i / fps, out double time)) continue;
+                    Assert.AreEqual(samples++ / 5.0, time, 1 / fps);
+                }
+                Assert.AreEqual(5000, samples);
+            }
+            var fast = new VideoProcessor.SampleClock(24, 100);
+            for (int i = 0; i < 24; i++) Assert.IsTrue(fast.Advance(i / 24.0, out _));
+        }
+
+        [TestMethod]
+        public void VariableFrameRateSamplesBothHalvesEquallyAndHandlesStaleTimestamps()
+        {
+            var clock = new VideoProcessor.SampleClock(30, 5);
+            int samples = 0;
+            foreach (int fps in new[] { 15, 45 })
+            {
+                for (int i = 0; i < 60 * fps; i++)
+                {
+                    double pts = (fps == 15 ? 0 : 60) + i / (double)fps;
+                    if (!clock.Advance(pts, out double time)) continue;
+                    Assert.AreEqual(samples++ * 0.2, time, 1e-6);
+                }
+                Assert.AreEqual(fps == 15 ? 300 : 600, samples);
+            }
+            clock = new VideoProcessor.SampleClock(30, 30);
+            Assert.IsTrue(clock.Advance(1.6, out _));
+            Assert.IsTrue(clock.Advance(1.6, out double repeated));
+            Assert.AreEqual(1.6 + 1.0 / 30, repeated, 1e-6);
+            Assert.IsTrue(clock.Advance(0, out double missing));
+            Assert.IsTrue(missing > repeated);
+            Assert.IsTrue(clock.Advance(1.8, out double resumed));
+            Assert.AreEqual(1.8, resumed, 1e-6);
         }
 
         [TestMethod]

@@ -247,11 +247,61 @@ namespace GI_Subtitles.Views
         {
             if (videoCapture == null || double.IsNaN(timeSeconds) || double.IsInfinity(timeSeconds))
                 throw new InvalidOperationException("视频或跳转时间无效。");
-            int index = (int)Math.Floor(Math.Max(0, Math.Min(videoCapture.FrameCount - 1, timeSeconds * _videoFps + 1e-7)));
             using var mat = new Mat();
-            if (!videoCapture.Set(VideoCaptureProperties.PosFrames, index) || !videoCapture.Read(mat) || mat.Empty())
-                throw new InvalidDataException($"无法读取第 {index + 1} 帧。");
-            ShowPreviewFrame(MatToBitmapSource(mat), index / _videoFps);
+            double actual = SeekFrame(videoCapture, timeSeconds, mat);
+            ShowPreviewFrame(MatToBitmapSource(mat), actual);
+        }
+
+        internal static double SeekFrame(VideoCapture capture, double target, Mat frame)
+        {
+            // OpenCV also converts PosMsec seeks to frame numbers using average
+            // FPS. Verify the returned presentation time before showing a frame.
+            double fps = capture.Fps;
+            int count = capture.FrameCount;
+            target = Math.Max(0, Math.Min(target, count / fps));
+            int lower = 0, upper = count - 1;
+            int index = Math.Min(upper, (int)Math.Floor(target * fps + 1e-7));
+            double bestTime = -1;
+            using var probe = new Mat();
+            while (lower <= upper)
+            {
+                if (!capture.Set(VideoCaptureProperties.PosFrames, index) || !capture.Read(probe) || probe.Empty())
+                    throw new InvalidDataException($"无法读取第 {index + 1} 帧。");
+                double pts = VideoProcessor.FrameSeconds(capture);
+                if (!(pts >= 0) || double.IsInfinity(pts) || (index > 0 && pts == 0))
+                {
+                    Logger.Log.Warn($"预览帧 {index + 1} 的时间戳不可用，按 {fps:F3} FPS 估算。");
+                    pts = index / fps;
+                }
+                if (pts <= target + 1e-7 || index == 0)
+                {
+                    if (pts > bestTime)
+                    {
+                        probe.CopyTo(frame);
+                        bestTime = pts;
+                    }
+                    if (target - pts < 1 / fps) break;
+                    // On VFR sources the last advertised frame number can still
+                    // land before the final group of pictures. Decode its tail.
+                    if (index == count - 1)
+                    {
+                        while (capture.Grab())
+                        {
+                            double next = VideoProcessor.FrameSeconds(capture);
+                            if (!(next > bestTime) || next > target + 1e-7) break;
+                            if (!capture.Retrieve(frame) || frame.Empty())
+                                throw new InvalidDataException("无法解码视频末尾帧。");
+                            bestTime = next;
+                        }
+                        break;
+                    }
+                    lower = index + 1;
+                }
+                else upper = index - 1;
+                index = lower + (upper - lower) / 2;
+            }
+            if (bestTime < 0) throw new InvalidDataException("无法定位视频帧。");
+            return bestTime;
         }
 
         private void LoadFrameAtTime(double timeSeconds)
@@ -1212,12 +1262,17 @@ namespace GI_Subtitles.Views
                 _currentSrtEntries.Clear();
                 _currentSrtEntries.AddRange(entries);
                 RefreshSubtitleList();
-                int matched = entries.Count(x => !string.IsNullOrEmpty(x.OfficialText));
-                ProgressStatusText.Text = $"完成 {entries.Count} 条，官方匹配 {matched} 条";
-                ProgressStatusText.ToolTip = generator.Statistics;
+                int matched = entries.Count(x => !string.IsNullOrWhiteSpace(x.OfficialText));
+                ProgressStatusText.Text = entries.Count == 0 ? "未识别到字幕，未写入文件"
+                    : matched == 0 ? $"仅导出原文 {entries.Count} 条，官方字幕未更新"
+                    : $"完成 {entries.Count} 条，官方匹配 {matched} 条";
+                string detail = entries.Count == 0 ? "请检查识别区域和最短时长。"
+                    : matched == 0 ? $"原文已写入 {originSrtPath}。请检查游戏和语言包。"
+                    : $"{originSrtPath}\n{officialSrtPath}";
+                ProgressStatusText.ToolTip = $"{detail}\n{generator.Statistics}";
                 ProgressBar.Value = 100;
                 ExportSrtButton.Visibility = entries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-                Logger.Log.Info($"视频处理完成，官方匹配 {matched}/{entries.Count}，文件 {originSrtPath}、{officialSrtPath}");
+                Logger.Log.Info($"视频处理完成，{ProgressStatusText.Text}。{detail}");
             }
             catch (OperationCanceledException) when (processing.IsCancellationRequested)
             {
@@ -1490,7 +1545,10 @@ namespace GI_Subtitles.Views
                     string officialPath = System.IO.Path.Combine(selectedDirectory, baseName + "_official.srt");
 
                     VideoProcessor.WriteTracks(originPath, officialPath, _currentSrtEntries);
-                    MessageBox.Show($"字幕已分别导出：\n{originPath}\n{officialPath}", "Success",
+                    string result = _currentSrtEntries.Any(entry => !string.IsNullOrWhiteSpace(entry.OfficialText))
+                        ? $"字幕已分别导出：\n{originPath}\n{officialPath}"
+                        : $"原文已导出：\n{originPath}\n没有匹配到官方字幕，官方字幕文件未更新。请检查游戏和语言包。";
+                    MessageBox.Show(result, "字幕导出",
                         MessageBoxButton.OK, MessageBoxImage.Information);
                 }
                 catch (Exception ex)
