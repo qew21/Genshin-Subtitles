@@ -142,11 +142,11 @@ namespace GI_Test
         public void ApplyThatChangesGame_ClearsOcrTranslationMatchCache()
         {
             var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), CreateGenshinStore());
-            session.RememberMatch("ocr-line", "genshin-translation", "voice-key");
+            session.RememberMatch("ocr-line", "", "genshin-translation", "voice-key", "original");
 
-            Assert.IsTrue(session.TryGetCachedMatch("ocr-line", out string cached));
-            Assert.AreEqual("genshin-translation", cached);
-            Assert.AreEqual("voice-key", session.GetCachedMatchKey(cached));
+            Assert.IsTrue(session.TryGetCachedMatch("ocr-line", out var cached));
+            Assert.AreEqual("genshin-translation", cached.Content);
+            Assert.AreEqual("voice-key", cached.Key);
 
             session.ApplyGame("StarRail");
 
@@ -154,11 +154,26 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void IdenticalTranslationsRetainTheirOwnSourceAndVoiceUntilLanguageChanges()
+        {
+            var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), CreateGenshinStore());
+            session.SetDialogueLanguages("EN", "CHS", "");
+            session.RememberMatch("Right", "甲", "好", "Right.", "A\nRight.");
+            session.RememberMatch("Okay", "甲", "好", "Okay.", "A\nOkay.");
+            Assert.IsTrue(session.TryGetCachedMatch("Right", out var cached));
+            Assert.AreEqual("Right.", cached.Key);
+            Assert.AreEqual("A\nRight.", cached.Original);
+            Assert.IsFalse(session.TryGetCachedMatch("好", out _));
+            session.SetDialogueLanguages("EN", "JP", "");
+            Assert.IsFalse(session.TryGetCachedMatch("Right", out _));
+        }
+
+        [TestMethod]
         public void ApplyThatDoesNotChangeGame_LeavesOverlayLayoutAndSubtitles()
         {
             DateTime now = new DateTime(2026, 9, 7, 14, 0, 0, DateTimeKind.Utc);
             var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), CreateGenshinStore(), () => now);
-            session.RememberMatch("ocr-line", "genshin-translation", "voice-key");
+            session.RememberMatch("ocr-line", "", "genshin-translation", "voice-key", "original");
             session.Beat(PairFrameSample.ChangedAndStable());
             session.CompleteOcr(miss: false, content: "keep-me", header: "speaker");
 
@@ -168,9 +183,9 @@ namespace GI_Test
             Assert.AreEqual(10, session.Pairs[0].Capture.X);
             Assert.AreEqual("keep-me", session.PairBodies[0].Content);
             Assert.AreEqual("speaker", session.PairBodies[0].Header);
-            Assert.IsTrue(session.TryGetCachedMatch("ocr-line", out string cached));
-            Assert.AreEqual("genshin-translation", cached);
-            Assert.AreEqual("voice-key", session.GetCachedMatchKey(cached));
+            Assert.IsTrue(session.TryGetCachedMatch("ocr-line", out var cached));
+            Assert.AreEqual("genshin-translation", cached.Content);
+            Assert.AreEqual("voice-key", cached.Key);
         }
 
         [TestMethod]

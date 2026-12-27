@@ -163,19 +163,87 @@ namespace GI_Test
         public void ProvisionalLineMustMatchBodyWithoutCountingSpeaker()
         {
             const string body = "The last train leaves the station at midnight, so get ready for the journey.";
-            Assert.IsFalse(MainWindow.IsReliableProvisionalSubtitleMatch(
-                "Transport Bureau Conductor\nThe last", body));
-            Assert.IsFalse(MainWindow.IsReliableProvisionalSubtitleMatch("Yeah, yeah", "Yeah, yeah, let's go."));
-            Assert.IsTrue(MainWindow.IsReliableProvisionalSubtitleMatch(
-                "Conductor\nThe last train leaves the station at midnight", body));
-            Assert.IsFalse(MainWindow.IsReliableProvisionalSubtitleMatch(
-                "Conductor\nThe last train leaves another station at midnight", body));
+            const string shortLine = "Yeah, yeah, let's go.";
+            var matcher = new OptimizedMatcher(new Dictionary<string, string>
+            {
+                { body, "long" }, { shortLine, "short" }
+            }, "EN");
+            Assert.IsFalse(MainWindow.CanApplySubtitleMatch(
+                "Transport Bureau Conductor\nThe last", body, matcher, false));
+            Assert.IsFalse(MainWindow.CanApplySubtitleMatch("Yeah, yeah", shortLine, matcher, false));
+            Assert.IsTrue(MainWindow.CanApplySubtitleMatch(
+                "Conductor\nThe last train leaves the station at midnight", body, matcher, false));
+            Assert.IsFalse(MainWindow.CanApplySubtitleMatch(
+                "Conductor\nThe last train leaves another station at midnight", body, matcher, false));
         }
 
         private sealed class IntervalStore : IOcrIntervalStore
         {
             public int Read(int defaultValue) => defaultValue;
             public void Write(int milliseconds) => throw new InvalidOperationException();
+        }
+
+        [TestMethod]
+        public void PausedPrefixSkipsIdenticalFramesButRechecksASmallSuffix()
+        {
+            using (var prefix = new Mat(100, 100, MatType.CV_8UC1, Scalar.Black))
+            using (var current = prefix.Clone())
+            {
+                Cv2.Rectangle(prefix, new Rect(0, 20, 50, 20), Scalar.White, -1);
+                prefix.CopyTo(current);
+                var unchanged = MainWindow.DecidePairFrame(current, false, prefix, prefix, 0.01, 0, 1,
+                    out _, out _, out _, out _, out _, waitingForText: true);
+                Assert.IsFalse(unchanged.Changed);
+                Cv2.Rectangle(current, new Rect(54, 20, 5, 10), Scalar.White, -1);
+                var appended = MainWindow.DecidePairFrame(current, false, prefix, prefix, 0.01, 0, 2,
+                    out _, out _, out _, out _, out _, waitingForText: true);
+                Assert.IsTrue(appended.Changed && appended.Stable);
+                var ordinary = MainWindow.DecidePairFrame(current, false, prefix, prefix, 0.01, 0, 2,
+                    out _, out _, out _, out _, out _);
+                Assert.IsFalse(ordinary.Changed);
+            }
+        }
+
+        [TestMethod]
+        public void SharedPrefixWaitsThroughCachedPauseThenSpeaksTheDistinctLineOnce()
+        {
+            const string prefix = "The train is about to depart from the station";
+            const string actual = prefix + " so please step away from the doors.";
+            var matcher = new OptimizedMatcher(new Dictionary<string, string>
+            {
+                { prefix + " so please board at once.", "请上车" },
+                { actual, "请远离车门" }
+            }, "EN");
+            DateTime clock = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var session = new LiveOverlaySession(new IntervalStore(), () => clock);
+            session.SetCapture(0, new OverlayRect(0, 0, 100, 100));
+            session.SetDisplay(0, new OverlayRect(0, 120, 100, 100));
+            session.StartRecognition();
+
+            void Replay(string ocr, bool stable)
+            {
+                session.Beat(stable ? PairFrameSample.ChangedAndStable() : PairFrameSample.ChangedWhileUnstable());
+                Assert.AreEqual(0, session.BusyOcrSlot);
+                Assert.IsTrue(MainWindow.TryMatchOcrText(session, matcher, false, ocr,
+                    out string header, out string body, out string key, out string original, 0));
+                if (MainWindow.CanApplySubtitleMatch(ocr, key, matcher, stable))
+                    session.CompleteOcr(false, body, header, ocr, original);
+                else
+                    session.CompleteOcr(false, ocrText: ocr, matchMiss: true);
+                clock = clock.AddMilliseconds(session.EngineOcrIntervalMs);
+            }
+
+            Replay(prefix, false);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            Replay(prefix, true);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            Assert.IsFalse(session.PairBodies[0].Visible);
+            Replay(prefix + " so please step", false);
+            Assert.AreEqual("请远离车门", session.PairBodies[0].Content);
+            Assert.IsNotNull(session.TakeVoicePlayRequest());
+            Replay(actual, true);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            Assert.AreEqual(1, session.PairBodies[0].RecognitionOrder);
         }
 
         [TestMethod]
@@ -205,7 +273,7 @@ namespace GI_Test
                     Assert.AreEqual(0, session.BusyOcrSlot);
                     Assert.IsTrue(MainWindow.TryMatchOcrText(session, matcher, false, ocr,
                         out string header, out string body, out string key, out string original, 0));
-                    bool accepted = sample.Stable || MainWindow.IsReliableProvisionalSubtitleMatch(ocr, key);
+                    bool accepted = MainWindow.CanApplySubtitleMatch(ocr, key, matcher, sample.Stable);
                     session.CompleteOcr(false, body, header, ocr, original, !accepted);
                     if (ocr == "Yeah, yeah")
                         Assert.IsFalse(session.PairBodies[0].Visible);

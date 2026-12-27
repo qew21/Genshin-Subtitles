@@ -76,7 +76,10 @@ namespace GI_Subtitles.Core.Overlay
         private OverlayRect _addDisplay = OverlayRect.Invalid;
         private VoicePlayRequest _pendingVoicePlay;
         private string _appliedGame;
-        private readonly LRUCache<string, string> _matchCache = new LRUCache<string, string>(100);
+        // Different lines can have the same translation. Keep the source, voice
+        // key and translated text together so a cache hit cannot swap the key.
+        private readonly LRUCache<string, (string Header, string Content, string Key, string Original)> _matchCache =
+            new LRUCache<string, (string, string, string, string)>(100);
 
         public LiveOverlaySession(IOcrIntervalStore store)
             : this(store, null, null, null, null)
@@ -774,25 +777,16 @@ namespace GI_Subtitles.Core.Overlay
             _matchCache.Clear();
         }
 
-        public bool TryGetCachedMatch(string ocrText, out string cachedRes)
+        internal bool TryGetCachedMatch(string ocrText,
+            out (string Header, string Content, string Key, string Original) match)
         {
-            return _matchCache.TryGetValue(ocrText, out cachedRes);
+            return _matchCache.TryGetValue(ocrText, out match);
         }
 
-        public string GetCachedMatchKey(string cachedRes)
+        internal void RememberMatch(string ocrText, string header, string content, string key, string original)
         {
-            return _matchCache[cachedRes];
-        }
-
-        public void RememberMatch(string ocrText, string res, string key)
-        {
-            if (string.IsNullOrEmpty(ocrText) || _matchCache.ContainsKey(ocrText))
-            {
-                return;
-            }
-
-            _matchCache[ocrText] = res ?? string.Empty;
-            _matchCache[res ?? string.Empty] = key;
+            if (!string.IsNullOrEmpty(ocrText))
+                _matchCache.AddOrUpdate(ocrText, (header, content, key, original));
         }
 
         public bool TryGetVoicePrimaryCapture(out int pairIndex, out OverlayRect capture)

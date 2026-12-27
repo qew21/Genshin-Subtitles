@@ -115,6 +115,7 @@ namespace GI_Subtitles.Views
         private readonly List<Mat> _pairLastBinary = new List<Mat>();
         private readonly List<Mat> _pairLastOcrBinary = new List<Mat>();
         private readonly List<Mat> _pairPendingOcrBinary = new List<Mat>();
+        private readonly HashSet<int> _pairsWaitingForText = new HashSet<int>();
         private readonly List<Bitmap> _pairCapturedBitmaps = new List<Bitmap>();
         private readonly List<Mat> _pairCapturedMats = new List<Mat>();
         private readonly List<PairOcrDiagnosticContext> _pairOcrDiagnosticContexts =
@@ -432,6 +433,7 @@ namespace GI_Subtitles.Views
             public OverlayRect Capture { get; set; }
             public Mat PreviousBinary { get; set; }
             public Mat PreviousOcrBinary { get; set; }
+            public bool WaitingForText { get; set; }
             public long LastUnstableOcrTicks { get; set; }
         }
 
@@ -1600,6 +1602,7 @@ namespace GI_Subtitles.Views
                         Capture = capture,
                         PreviousBinary = _pairLastBinary[i]?.Clone(),
                         PreviousOcrBinary = _pairLastOcrBinary[i]?.Clone(),
+                        WaitingForText = _pairsWaitingForText.Contains(i),
                         LastUnstableOcrTicks = diagnosticContext.LastUnstableOcrTicks
                     });
                 }
@@ -1768,7 +1771,7 @@ namespace GI_Subtitles.Views
                     var sample = DecidePairFrame(binary, empty, request.PreviousBinary, request.PreviousOcrBinary,
                         ChangeThreshold, request.LastUnstableOcrTicks, Stopwatch.GetTimestamp(),
                         out double changeRatioFromPrevious, out double changeRatioFromLastOcr, out string decision,
-                        out bool stable, out bool changed);
+                        out bool stable, out bool changed, request.WaitingForText);
                     result.CompareMs += stageStopwatch?.Elapsed.TotalMilliseconds ?? 0;
 
                     result.Pairs.Add(new PairSamplingResult
@@ -1885,6 +1888,7 @@ namespace GI_Subtitles.Views
                         // A repeated line after a blank must be eligible for recognition again.
                         _pairLastOcrBinary[pairIndex]?.Dispose();
                         _pairLastOcrBinary[pairIndex] = null;
+                        _pairsWaitingForText.Remove(pairIndex);
                     }
                     UpdatePairOcrDiagnosticContext(
                         pairIndex,
@@ -2931,7 +2935,7 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void CommitPairOcrBaseline(int pairIndex)
+        private void CommitPairOcrBaseline(int pairIndex, bool waitingForText = false)
         {
             if (pairIndex < 0 || pairIndex >= _pairPendingOcrBinary.Count)
             {
@@ -2941,6 +2945,7 @@ namespace GI_Subtitles.Views
             _pairLastOcrBinary[pairIndex]?.Dispose();
             _pairLastOcrBinary[pairIndex] = _pairPendingOcrBinary[pairIndex];
             _pairPendingOcrBinary[pairIndex] = null;
+            if (!waitingForText) _pairsWaitingForText.Remove(pairIndex);
         }
 
         private void DiscardPairOcrBaseline(int pairIndex)
@@ -3016,16 +3021,18 @@ namespace GI_Subtitles.Views
         internal static PairFrameSample DecidePairFrame(Mat binary, bool empty, Mat previous, Mat lastOcr,
             double threshold, long lastUnstableTicks, long now,
             out double changeRatioFromPrevious, out double changeRatioFromLastOcr, out string decision,
-            out bool stable, out bool changed)
+            out bool stable, out bool changed, bool waitingForText = false)
         {
             stable = IsStableVsPrevious(
                 binary,
                 previous,
                 threshold, out changeRatioFromPrevious);
+            // A single new glyph may disambiguate a paused prefix. Keep the normal
+            // stability test and skip identical frames while waiting for that glyph.
             changed = IsChangedVsLastOcr(
                 binary,
                 lastOcr,
-                threshold, out changeRatioFromLastOcr);
+                waitingForText ? 0 : threshold, out changeRatioFromLastOcr);
 
             // A few new characters may be below the whole-region threshold while
             // accounting for most of the glyphs so far. Keep this result provisional.
@@ -4332,6 +4339,9 @@ namespace GI_Subtitles.Views
 #endif
                 bool needCleanBounds = captureKey != null && overlappingDisplay == null &&
                     !_lastCleanSubtitleBounds.ContainsKey(captureKey);
+                // Perceptual hashes can stay alike after the distinguishing glyph appears.
+                bool bypassImageCache = forceRefresh ||
+                    (pairIndex.HasValue && _pairsWaitingForText.Contains(pairIndex.Value));
                 await Task.Run(() =>
                 {
                     Stopwatch workerStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
@@ -4347,7 +4357,7 @@ namespace GI_Subtitles.Views
                         string bitStr = ImageProcessor.ComputeRobustHash(frameToProcess);
                         hashMs = hashStopwatch?.Elapsed.TotalMilliseconds ?? 0;
 
-                        if (!forceRefresh && !needCleanBounds &&
+                        if (!bypassImageCache && !needCleanBounds &&
                             imageTextCache.TryGetValue(bitStr, out string cachedOcrText) &&
                             !string.IsNullOrWhiteSpace(cachedOcrText))
                         {
@@ -4362,7 +4372,7 @@ namespace GI_Subtitles.Views
                             // a visually similar blank frame. Keep fuzzy reuse for the
                             // primary subtitle layout, but require exact matches for
                             // generic region OCR.
-                            string matchedImageHash = forceRefresh || !useSubtitleTextFilter
+                            string matchedImageHash = bypassImageCache || !useSubtitleTextFilter
                                 ? null
                                 : ImageProcessor.FindSimilarImageHash(bitStr, imageTextCache, maxDistance: distant);
                             similarCacheMs = similarCacheStopwatch?.Elapsed.TotalMilliseconds ?? 0;
@@ -4618,27 +4628,29 @@ namespace GI_Subtitles.Views
             string key = "";
             string original = "";
             bool matchMiss = false;
-            bool provisionalMatchRejected = false;
+            bool waitingForText = false;
             if (usable)
             {
                 long matchStarted = diagnosticId != 0 ? Stopwatch.GetTimestamp() : 0;
+                OptimizedMatcher matcher = data?.Matcher;
                 matchMiss = !TryMatchOcrText(
-                    _overlaySession, data?.Matcher, debug, recognizedText,
+                    _overlaySession, matcher, debug, recognizedText,
                     out header,
                     out content,
                     out key,
                     out original,
                     diagnosticId);
-                if (matchStarted != 0) matchCostMs = (Stopwatch.GetTimestamp() - matchStarted) * 1000.0 / Stopwatch.Frequency;
-                if (!matchMiss && !stableFrame &&
-                    !IsReliableProvisionalSubtitleMatch(recognizedText, key))
+                if (!matchMiss && !CanApplySubtitleMatch(recognizedText, key, matcher, stableFrame))
                 {
                     matchMiss = true;
-                    provisionalMatchRejected = true;
+                    waitingForText = true;
+                    if (pairIndex.HasValue) _pairsWaitingForText.Add(pairIndex.Value);
+                    header = content = key = original = string.Empty;
                     _overlaySession.NoteMatchMiss();
                 }
+                if (matchStarted != 0) matchCostMs = (Stopwatch.GetTimestamp() - matchStarted) * 1000.0 / Stopwatch.Frequency;
                 subtitleMatched = !matchMiss;
-                if (matchMiss && !provisionalMatchRejected)
+                if (matchMiss && !waitingForText)
                 {
                     CheckSubtitleOverlap(pairIndex, recognizedText);
                 }
@@ -4647,7 +4659,7 @@ namespace GI_Subtitles.Views
             if (pairIndex.HasValue && pairIndex.Value < _overlaySession.Pairs.Count)
             {
                 RegionPair pair = _overlaySession.Pairs[pairIndex.Value];
-                if (pair.Id == _overlaySession.VoicePrimaryId)
+                if (pair.Id == _overlaySession.VoicePrimaryId && !waitingForText)
                 {
                     if (stableFrame && (textMayBeClipped || (usable && matchMiss)))
                     {
@@ -4697,7 +4709,7 @@ namespace GI_Subtitles.Views
                     {
                         CommitPairOcrBaseline(appliedPair);
                     }
-                    _forceVoiceReplayRequested = true;
+                    _forceVoiceReplayRequested = !matchMiss;
                     _overlaySession.ApplyPairResult(
                         appliedPair,
                         miss: false,
@@ -4789,12 +4801,10 @@ namespace GI_Subtitles.Views
                 recognizedText,
                 original,
                 matchMiss);
-            // OCR and matching are deterministic for an unchanged frame. Keep its
-            // baseline even when the recognized text has no subtitle match; a later
-            // visual change will still exceed the threshold and schedule fresh OCR.
+            // An unchanged paused prefix should not trigger repeated OCR.
             if (stableFrame)
             {
-                CommitPairOcrBaseline(pairIndex.Value);
+                CommitPairOcrBaseline(pairIndex.Value, waitingForText);
             }
             else
             {
@@ -4806,41 +4816,31 @@ namespace GI_Subtitles.Views
             MaybePlayPairVoice(key, content, header);
         }
 
-        internal static bool IsReliableProvisionalSubtitleMatch(string recognizedText, string matchedSourceText)
+        internal static bool CanApplySubtitleMatch(
+            string recognizedText, string matchedSourceText, OptimizedMatcher matcher, bool stableFrame)
         {
-            string recognized = NormalizeProvisionalSubtitleText(recognizedText);
+            if (matcher == null || string.IsNullOrWhiteSpace(recognizedText) ||
+                string.IsNullOrWhiteSpace(matchedSourceText)) return false;
             string matched = NormalizeProvisionalSubtitleText(matchedSourceText);
-            if (recognized.Length < 12 || matched.Length < 12)
-            {
-                return false;
-            }
-
-            // Compare against the body key, excluding the speaker. A long exact
-            // prefix can identify a line before the final words have been drawn.
+            if (!stableFrame && matched.Length < 12) return false;
             int minimumLength = Math.Max(12, (int)Math.Ceiling(matched.Length * 0.75));
             if (matched.Length >= 48)
                 minimumLength = Math.Max(32, (int)Math.Ceiling(matched.Length * 0.40));
-            if (recognized.Length >= minimumLength &&
-                matched.StartsWith(recognized, StringComparison.Ordinal))
-            {
-                return true;
-            }
 
-            string[] lines = (recognizedText ?? string.Empty)
-                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(NormalizeProvisionalSubtitleText)
-                .Where(line => line.Length > 0)
-                .ToArray();
+            // Exclude speaker lines. A short pause in a typewriter effect can look
+            // stable while several different sentences still share the visible body.
+            string[] lines = recognizedText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             for (int start = 0; start < lines.Length; start++)
             {
-                string suffix = string.Concat(lines.Skip(start));
-                if (suffix.Length >= minimumLength && matched.StartsWith(suffix, StringComparison.Ordinal))
-                {
-                    return true;
-                }
+                string body = start == 0 ? recognizedText : string.Concat(lines.Skip(start));
+                string prefix = NormalizeProvisionalSubtitleText(body);
+                if (prefix.Length == 0 || !matched.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                if (stableFrame && prefix.Length == matched.Length) return true;
+                if (!stableFrame && prefix.Length < minimumLength) return false;
+                return matcher.HasUniqueSubtitlePrefix(body, matchedSourceText);
             }
-
-            return false;
+            // OCR corrections that are not exact prefixes require a settled frame.
+            return stableFrame;
         }
 
         private static string NormalizeProvisionalSubtitleText(string text)
@@ -4882,20 +4882,9 @@ namespace GI_Subtitles.Views
                 return false;
             }
 
-            if (session.TryGetCachedMatch(recognizedText, out string cachedRes))
+            if (session.TryGetCachedMatch(recognizedText, out var cached))
             {
-                key = session.GetCachedMatchKey(cachedRes);
-                original = key ?? "";
-                string[] parts = cachedRes.Split(new[] { "\n\n" }, StringSplitOptions.None);
-                if (parts.Length >= 2)
-                {
-                    header = parts[0];
-                    content = parts[1];
-                }
-                else
-                {
-                    content = cachedRes;
-                }
+                (header, content, key, original) = cached;
 
                 if (matchStopwatch != null)
                 {
@@ -4943,9 +4932,8 @@ namespace GI_Subtitles.Views
                 return false;
             }
 
-            string res = string.IsNullOrEmpty(header) ? content : (header + "\n\n" + content);
             Logger.Log.Debug($"Convert ocrResult for {recognizedText}: header={header}, content={content}, key={key}");
-            session.RememberMatch(recognizedText, res, key);
+            session.RememberMatch(recognizedText, header, content, key, original);
             return true;
         }
 
@@ -5137,6 +5125,7 @@ namespace GI_Subtitles.Views
                     _pairLastOcrBinary[pairIndex]?.Dispose();
                     _pairLastBinary[pairIndex] = result.Binary.Clone();
                     _pairLastOcrBinary[pairIndex] = result.Binary;
+                    _pairsWaitingForText.Remove(pairIndex);
                     result.Binary = null;
                 }
 
@@ -6104,6 +6093,7 @@ namespace GI_Subtitles.Views
                 _pairLastBinary[i]?.Dispose();
                 _pairLastBinary[i] = null;
             }
+            _pairsWaitingForText.Clear();
             for (int i = 0; i < _pairLastOcrBinary.Count; i++)
             {
                 _pairLastOcrBinary[i]?.Dispose();

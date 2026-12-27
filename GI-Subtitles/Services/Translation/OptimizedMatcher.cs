@@ -141,6 +141,33 @@ namespace GI_Subtitles.Services.Translation
         internal Dictionary<string, string> ContentDictionary => ContentDict;
         internal int NgramSize => _ngramSize;
 
+        internal bool HasUniqueSubtitlePrefix(string visibleBody, string matchedKey)
+        {
+            string prefix = NormalizeInput(visibleBody, isEng);
+            if (prefix.Length < _ngramSize) return false;
+
+            // Every exact continuation must occur in the rarest posting list.
+            // Include longer lines that the fuzzy matcher's length guard skips.
+            List<int> candidates = null;
+            for (int i = 0; i <= prefix.Length - _ngramSize; i++)
+            {
+                long hash = GetNgramHash(prefix, i, _ngramSize);
+                if (!_ngramIndex.TryGetValue(hash, out var ids)) return false;
+                if (candidates == null || ids.Count < candidates.Count) candidates = ids;
+                if (candidates.Count == 1) break;
+            }
+
+            bool found = false;
+            foreach (int id in candidates)
+            {
+                ref readonly var entry = ref _entries[id];
+                if (!entry.NormalizedKey.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                if (!string.Equals(entry.OriginalKey, matchedKey, StringComparison.Ordinal)) return false;
+                found = true;
+            }
+            return found;
+        }
+
         public string FindClosestMatch(string input, out string Key)
         {
             string normInput = NormalizeInput(input, isEng);
