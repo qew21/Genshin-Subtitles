@@ -99,17 +99,26 @@ namespace GI_Subtitles.Core.Storage
         }
 
         // Readers must not create a replacement folder if a drive goes away.
-        internal void ValidateGame(string game)
+        internal void ValidateGame(string game) => ResolveGameDirectory(game);
+
+        // Show and open the physical folder from the same snapshot as the mapping check.
+        // Downloads and matchers still use the stable AppData junction.
+        internal string ResolveGameDirectory(string game)
         {
             lock (_gate)
             {
                 var state = Read();
                 if (state.Pending != null) throw new IOException("Restart to finish moving game data.");
-                if (state.Active.Local) return;
+                if (state.Active.Local)
+                {
+                    CheckNames(new[] { game });
+                    return Alias(game);
+                }
                 RequireRoot(state.Active);
                 if (!state.Active.Games.Contains(game, Names))
                     throw new IOException($"Game is not registered in {state.Active.Path}: {game}");
                 CheckMapping(state.Active, game, false);
+                return Path.Combine(state.Active.Path, game);
             }
         }
 

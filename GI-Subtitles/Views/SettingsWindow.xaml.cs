@@ -305,7 +305,7 @@ namespace GI_Subtitles.Views
                 (!string.IsNullOrEmpty(OutputLanguage2) && !IsLanguageSelectableForGame(Game, OutputLanguage2));
             ReadDraftOutputs();
             CaptureDownloadSelectionBaseline();
-            DisplayLocalFileDates();
+            RefreshLanguagePackInfo();
             UpdateDefaultDownloadSelections();
             if (unavailable)
             {
@@ -318,7 +318,6 @@ namespace GI_Subtitles.Views
             {
                 Status.Content = $"Loaded {contentDict.Count} key-values";
             }
-            PrepareLanguagePackFolder();
             notifyIcon = notify;
             DataContext = this;
 
@@ -820,6 +819,7 @@ namespace GI_Subtitles.Views
                 // Apply language resources and persist configuration
                 ApplyLanguage(cultureTag);
                 Config.Set("UILang", cultureTag);
+                RefreshLanguagePackInfo();
                 RefreshStorageUsage();
                 if (SubtitleBackgroundColorComboBox != null)
                 {
@@ -1404,7 +1404,6 @@ namespace GI_Subtitles.Views
                         ShowUnavailableLanguage(Game);
                     }
 
-                    PrepareLanguagePackFolder();
                     RefreshStorageUsage();
 
                     if (_currentGameConfig != null && !string.IsNullOrEmpty(_currentGameConfig.Warning))
@@ -1412,7 +1411,7 @@ namespace GI_Subtitles.Views
                         System.Windows.MessageBox.Show(_currentGameConfig.Warning);
                     }
 
-                    DisplayLocalFileDates();
+                    RefreshLanguagePackInfo();
                     UpdateDefaultDownloadSelections();
                     OutputConfirmButton.IsEnabled = true;
                 }
@@ -1433,7 +1432,7 @@ namespace GI_Subtitles.Views
                 if (InputLanguage != newValue)
                 {
                     InputLanguage = newValue;
-                    DisplayLocalFileDates();
+                    RefreshLanguagePackInfo();
                     UpdateDefaultDownloadSelections();
                     OutputConfirmButton.IsEnabled = true;
                 }
@@ -1467,7 +1466,7 @@ namespace GI_Subtitles.Views
             if (!_isInitializingOutputSelection && OutputConfirmButton != null)
             {
                 ReadDraftOutputs();
-                DisplayLocalFileDates();
+                RefreshLanguagePackInfo();
                 UpdateDefaultDownloadSelections();
                 OutputConfirmButton.IsEnabled = true;
             }
@@ -1646,59 +1645,43 @@ namespace GI_Subtitles.Views
             finally
             {
                 _dataLoadLock.Release();
-                DisplayLocalFileDates();
+                RefreshLanguagePackInfo();
                 RefreshStorageUsage();
             }
         }
 
-        private void DisplayLocalFileDates()
+        private string RefreshLanguagePackInfo()
         {
-            // The repair button belongs to the visible draft, not to a background load.
-            IsDataIncomplete = new MatchSelection(Game, InputLanguage, OutputLanguage, OutputLanguage2).MissingMedium;
             RefreshUrl();
-            string inputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}.json";
-            string outputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage}.json";
-            if (File.Exists(inputFilePath))
+            try
             {
-                DateTime modDate1 = File.GetLastWriteTime(inputFilePath);
-                inputFilePathDate.Text = $"{inputFilePath} file date {modDate1}";
-            }
-            else
-            {
-                inputFilePathDate.Text = $"{inputFilePath} not found";
-            }
-
-            if (string.IsNullOrEmpty(OutputLanguage))
-            {
-                outputFilePathDate.Text = "Output language not selected";
-            }
-            else if (File.Exists(outputFilePath))
-            {
-                DateTime modDate2 = File.GetLastWriteTime(outputFilePath);
-                outputFilePathDate.Text = $"{outputFilePath} file date {modDate2}";
-            }
-            else
-            {
-                outputFilePathDate.Text = $"{outputFilePath} not found";
-            }
-
-            // Second output language (if configured)
-            if (!string.IsNullOrEmpty(OutputLanguage2))
-            {
-                string outputFilePath2 = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage2}.json";
-                if (File.Exists(outputFilePath2))
+                string folder = GameDataStorage.Current.ResolveGameDirectory(Game);
+                string FileInfoText(string language)
                 {
-                    DateTime modDate3 = File.GetLastWriteTime(outputFilePath2);
-                    outputFilePathDate2.Text = $"{outputFilePath2} file date {modDate3}";
+                    string path = Path.Combine(folder, $"TextMap{language}.json");
+                    return File.Exists(path)
+                        ? string.Format((string)FindResource("Pack_Modified"), path, File.GetLastWriteTime(path))
+                        : string.Format((string)FindResource("Pack_NotFound"), path);
                 }
-                else
-                {
-                    outputFilePathDate2.Text = $"{outputFilePath2} not found";
-                }
+
+                // Show the draft's folder and files together, even while another game is downloading.
+                LanguagePackFolderPath.Text = folder;
+                inputFilePathDate.Text = FileInfoText(InputLanguage);
+                outputFilePathDate.Text = string.IsNullOrEmpty(OutputLanguage)
+                    ? (string)FindResource("Pack_NoOutput") : FileInfoText(OutputLanguage);
+                outputFilePathDate2.Text = string.IsNullOrEmpty(OutputLanguage2)
+                    ? (string)FindResource("Pack_NoSecondOutput") : FileInfoText(OutputLanguage2);
+                IsDataIncomplete = new MatchSelection(Game, InputLanguage, OutputLanguage, OutputLanguage2).MissingMedium;
+                return folder;
             }
-            else
+            catch (Exception ex)
             {
-                outputFilePathDate2.Text = "Second output language not selected";
+                Logger.Log.Error(ex);
+                LanguagePackFolderPath.Text = string.Format((string)FindResource("Link_OpenFailed"), Game);
+                inputFilePathDate.Text = string.Format((string)FindResource("Storage_Error"), ex.Message);
+                outputFilePathDate.Text = outputFilePathDate2.Text = "";
+                IsDataIncomplete = false;
+                return null;
             }
         }
 
@@ -2053,7 +2036,6 @@ namespace GI_Subtitles.Views
                     (DownloadInputCheckBox.IsChecked == true, InputLanguage, true),
                     (!string.IsNullOrEmpty(OutputLanguage) && DownloadOutputCheckBox.IsChecked == true, OutputLanguage, false),
                     (!string.IsNullOrEmpty(OutputLanguage2) && DownloadOutput2CheckBox.IsChecked == true, OutputLanguage2, false));
-                LanguagePackFolderPath.Text = batch.Folder;
                 using var guard = GameDataStorage.Current.HoldForDownload(batch.Game);
                 if (batch.Files.Count == 0)
                 {
@@ -2113,7 +2095,7 @@ namespace GI_Subtitles.Views
                 if (reload) await CheckDataAsync(true);
                 if (batch.Config == _currentGameConfig && selection == (InputLanguage, OutputLanguage, OutputLanguage2))
                 {
-                    DisplayLocalFileDates();
+                    RefreshLanguagePackInfo();
                     CaptureDownloadSelectionBaseline();
                     UpdateDownloadSelectionsForMissingPacks();
                 }
@@ -2184,7 +2166,7 @@ namespace GI_Subtitles.Views
             _overlaySession.ApplyGame(Game);
             RefreshAppliedLayoutUi();
 
-            DisplayLocalFileDates();
+            RefreshLanguagePackInfo();
             UpdateDefaultDownloadSelections();
 
             // A subsequent selection change must keep Apply enabled while this load finishes.
@@ -2675,10 +2657,16 @@ namespace GI_Subtitles.Views
 
         private void StorageSummary_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
         {
-            if ((bool)e.NewValue) RefreshStorageUsage();
+            if (!(bool)e.NewValue) return;
+            RefreshLanguagePackInfo();
+            RefreshStorageUsage();
         }
 
-        private void RefreshStorage_Click(object sender, RoutedEventArgs e) => RefreshStorageUsage();
+        private void RefreshStorage_Click(object sender, RoutedEventArgs e)
+        {
+            RefreshLanguagePackInfo();
+            RefreshStorageUsage();
+        }
 
         // Coalesce requests from a game switch, a download and a cache rebuild.
         // Never publish a result for an earlier game or a hidden tab.
@@ -3779,27 +3767,12 @@ namespace GI_Subtitles.Views
             return Path.Combine(storage.DefaultLocation, game);
         }
 
-        private string PrepareLanguagePackFolder()
-        {
-            try
-            {
-                string folder = EnsureLanguagePackFolder(dataDir, Game);
-                LanguagePackFolderPath.Text = folder;
-                return folder;
-            }
-            catch (Exception ex)
-            {
-                LanguagePackFolderPath.Text = string.Format((string)FindResource("Link_OpenFailed"), Game);
-                ShowLinkError(Game, ex);
-                return null;
-            }
-        }
-
         private void LanguagePackFolder_Click(object sender, RoutedEventArgs e)
         {
             e.Handled = true;
-            string folder = PrepareLanguagePackFolder();
-            if (folder != null) OpenLink(folder);
+            bool ready = TryPrepareGame(Game);
+            string folder = RefreshLanguagePackInfo();
+            if (ready && folder != null) OpenLink(folder);
         }
 
         private void Hyperlink_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)

@@ -18,6 +18,10 @@
     <sys:String x:Key="TraditionalChineseUnavailable" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} のデータソースには繁体字中国語のテキストパックがありません。別の入力言語または出力言語を選択してください。</sys:String>
 
     <sys:String x:Key="Local_File_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">ローカルファイル情報</sys:String>
+    <sys:String x:Key="Pack_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}　更新日時 {1:g}</sys:String>
+    <sys:String x:Key="Pack_NotFound" xmlns:sys="clr-namespace:System;assembly=mscorlib">ファイルが見つかりません　{0}</sys:String>
+    <sys:String x:Key="Pack_NoOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">出力言語が未選択です</sys:String>
+    <sys:String x:Key="Pack_NoSecondOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">第2出力言語が未選択です</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">リポジトリ情報</sys:String>
     <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">最終更新：</sys:String>
     <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">ダウンロードが遅い場合は、</sys:String>

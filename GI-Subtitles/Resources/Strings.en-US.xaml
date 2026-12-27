@@ -18,6 +18,10 @@
     <sys:String x:Key="TraditionalChineseUnavailable" xmlns:sys="clr-namespace:System;assembly=mscorlib">The current data source for {0} has no Traditional Chinese text pack. Select another input or output language.</sys:String>
 
     <sys:String x:Key="Local_File_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">Local Files</sys:String>
+    <sys:String x:Key="Pack_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}  ·  Modified {1:g}</sys:String>
+    <sys:String x:Key="Pack_NotFound" xmlns:sys="clr-namespace:System;assembly=mscorlib">File not found  {0}</sys:String>
+    <sys:String x:Key="Pack_NoOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">No output language selected</sys:String>
+    <sys:String x:Key="Pack_NoSecondOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">No second output language selected</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">Repository</sys:String>
     <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">Last Modified:</sys:String>
     <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">Slow download? Get the language pack for your game from</sys:String>

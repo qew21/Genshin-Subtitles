@@ -13,6 +13,24 @@ namespace GI_Test
     public class TestStorageIntegration
     {
         [TestMethod]
+        public void LanguagePackDirectoryTracksCompletedMovesAndRejectsPendingStorage()
+        {
+            using (var paths = new TestFolders())
+            {
+                var storage = paths.Open();
+                Assert.AreEqual(paths.GamePath, storage.ResolveGameDirectory(Game));
+                foreach (string root in new[] { paths.First, paths.Second, paths.Local })
+                {
+                    storage.Schedule(Games, root);
+                    Assert.Throws<IOException>(() => storage.ResolveGameDirectory(Game));
+                    storage = paths.RestartAndResume();
+                    Assert.AreEqual(Path.Combine(root, Game), storage.ResolveGameDirectory(Game));
+                    Assert.AreEqual(paths.GamePath, SettingsWindow.EnsureLanguagePackFolder(paths.Local, Game));
+                }
+            }
+        }
+
+        [TestMethod]
         public void StartupPreservesCustomCatalogAndAutomaticallyMovesNewGamesToTheChosenLocation()
         {
             using (var paths = new TestFolders())
@@ -132,6 +150,7 @@ namespace GI_Test
                     // Only the missing store identity distinguishes the replacement drive.
                     Directory.Move(paths.First, paths.Second);
                     ReplaceGameFiles(paths, Pack, english, medium, "TextMap_MediumCHS.json", "TextMapCHS_TextMapEN.json");
+                    Assert.Throws<IOException>(() => paths.Open().ResolveGameDirectory(Game));
                     foreach (string file in staged) File.WriteAllText(file, unrelated);
                     Assert.Throws<IOException>(() => batch.Install(selected));
                 }
