@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace GI_Subtitles.Core.Storage
@@ -14,10 +15,14 @@ namespace GI_Subtitles.Core.Storage
     internal static class StorageTree
     {
         private const int BlockSize = 256 * 1024;
+        private const string ZoneStream = ":Zone.Identifier:$DATA";
         private enum FileCheck { Verify, BeforeCleanup, Delete }
 
-        internal static long Measure(string root) =>
-            Snapshot(StoragePaths.Normalize(root), preflight: true).Values.OfType<FileInfo>().Sum(file => file.Length);
+        internal static long Measure(string root)
+        {
+            Snapshot(StoragePaths.Normalize(root), preflight: true, out long bytes);
+            return bytes;
+        }
 
         internal static void CopyAndVerify(string source, string staging, Action<long> copied, bool resume = false)
         {
@@ -48,35 +53,52 @@ namespace GI_Subtitles.Core.Storage
                 var file = (FileInfo)item.Value;
                 CheckDirectory(file.Directory);
                 CheckDirectory(new DirectoryInfo(Path.GetDirectoryName(path)));
-                using var input = OpenPhysicalFile(file.FullName);
+                using var input = new StoredFile(file.FullName);
                 if (existing.ContainsKey(item.Key))
                 {
                     // A power loss may leave a short last file. Never append,
                     // truncate or follow a hard link when repairing that file.
-                    using var prior = OpenPhysicalFile(path, modify: true);
-                    if (prior.Length > input.Length || !MatchesPrefix(prior, input, priorBuffer ??= new byte[BlockSize], buffer))
+                    using var prior = new StoredFile(path, modify: true);
+                    priorBuffer ??= new byte[BlockSize];
+                    if (prior.Data.Length > input.Data.Length || !MatchesPrefix(prior.Data, input.Data, priorBuffer, buffer) ||
+                        (prior.Zone != null && (input.Zone == null || prior.Zone.Length > input.Zone.Length ||
+                            !MatchesPrefix(prior.Zone, input.Zone, priorBuffer, buffer))))
                         throw new IOException($"Unexpected file in interrupted migration: {path}");
-                    if (prior.Length == input.Length)
+                    if (prior.Data.Length == input.Data.Length && prior.Zone?.Length == input.Zone?.Length)
                     {
-                        SetTimestamp(prior, file.LastWriteTimeUtc, path);
-                        copied?.Invoke(input.Length);
+                        SetTimestamp(prior.Data, file.LastWriteTimeUtc, path);
+                        copied?.Invoke(checked(input.Data.Length + (input.Zone?.Length ?? 0)));
                         continue;
                     }
-                    Unlink(prior.SafeFileHandle, path);
-                    input.Position = 0;
+                    prior.CheckStreamsUnchanged(path);
+                    Unlink(prior.Data.SafeFileHandle, path);
+                    input.Data.Position = 0;
+                    if (input.Zone != null) input.Zone.Position = 0;
                 }
 
-                using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                int count;
-                while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+                using var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                // Write the download origin first. Even an interrupted large
+                // file keeps its mark, and no stream is interpreted as text.
+                if (input.Zone != null)
                 {
-                    output.Write(buffer, 0, count);
-                    copied?.Invoke(count);
+                    using var zone = OpenZone(output.SafeFileHandle, path, expectedLength: null, shareDelete: false);
+                    CopyBytes(input.Zone, zone, buffer, copied);
                 }
-                output.Flush(true);
+                CopyBytes(input.Data, output, buffer, copied);
                 SetTimestamp(output, file.LastWriteTimeUtc, path);
             }
             Verify(source, staging);
+        }
+
+        private static void CopyBytes(FileStream input, FileStream output, byte[] buffer, Action<long> copied)
+        {
+            int count;
+            while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                output.Write(buffer, 0, count);
+                copied?.Invoke(count);
+            }
+            output.Flush(true);
         }
 
         internal static void Verify(string source, string copy)
@@ -133,14 +155,22 @@ namespace GI_Subtitles.Core.Storage
                 }
                 // Lock the surviving file against writes/removal until the old
                 // one is deleted. Compare and unlink through the same old handle.
-                using var copy = OpenPhysicalFile(newFile.FullName);
-                using var source = OpenPhysicalFile(oldFile.FullName, modify: true);
-                bool identical = source.Length == copy.Length && (sha != null
-                    ? sha.ComputeHash(source).SequenceEqual(sha.ComputeHash(copy))
-                    : MatchesPrefix(source, copy, left, right));
-                if (!identical)
+                using var copy = new StoredFile(newFile.FullName);
+                using var source = new StoredFile(oldFile.FullName, modify: true);
+                bool Identical(FileStream a, FileStream b) => a.Length == b.Length && (sha != null
+                    ? sha.ComputeHash(a).SequenceEqual(sha.ComputeHash(b))
+                    : MatchesPrefix(a, b, left, right));
+                if (source.Zone?.Length != copy.Zone?.Length || !Identical(source.Data, copy.Data) ||
+                    (source.Zone != null && !Identical(source.Zone, copy.Zone)))
                     throw new IOException($"Game data verification failed: {oldFile.FullName} / {newFile.FullName}");
-                if (check == FileCheck.Delete) Unlink(source.SafeFileHandle, oldFile.FullName);
+                if (check == FileCheck.Delete)
+                {
+                    // Sharing is per stream. A new ADS may have appeared
+                    // during a lengthy comparison of the main file.
+                    copy.CheckStreamsUnchanged(newFile.FullName);
+                    source.CheckStreamsUnchanged(oldFile.FullName);
+                    Unlink(source.Data.SafeFileHandle, oldFile.FullName);
+                }
             }
         }
 
@@ -166,8 +196,12 @@ namespace GI_Subtitles.Core.Storage
             }
         }
 
-        private static Dictionary<string, FileSystemInfo> Snapshot(string root, bool preflight = false)
+        private static Dictionary<string, FileSystemInfo> Snapshot(string root, bool preflight = false) =>
+            Snapshot(root, preflight, out _);
+
+        private static Dictionary<string, FileSystemInfo> Snapshot(string root, bool preflight, out long bytes)
         {
+            bytes = 0;
             var entries = new Dictionary<string, FileSystemInfo>(StringComparer.Ordinal);
             var pending = new Stack<DirectoryInfo>();
             pending.Push(new DirectoryInfo(root));
@@ -184,7 +218,13 @@ namespace GI_Subtitles.Core.Storage
                         throw new IOException($"Cannot migrate a link or reparse point: {entry.FullName}");
                     entries.Add(entry.FullName.Substring(root.Length + 1), entry);
                     if (entry is DirectoryInfo subfolder) pending.Push(subfolder);
-                    else if (preflight) OpenPhysical(entry.FullName, directory: false, modify: true).Dispose();
+                    else if (preflight)
+                    {
+                        using var handle = OpenPhysical(entry.FullName, directory: false, modify: true, out var zoneLength);
+                        if (zoneLength.HasValue)
+                            OpenZone(handle, entry.FullName, zoneLength, shareDelete: true).Dispose();
+                        bytes = checked(bytes + ((FileInfo)entry).Length + (zoneLength ?? 0));
+                    }
                 }
             }
             return entries;
@@ -205,14 +245,73 @@ namespace GI_Subtitles.Core.Storage
             if (!CreateDirectoryW(path, IntPtr.Zero)) throw NativeError(path);
         }
 
-        private static FileStream OpenPhysicalFile(string path, bool modify = false)
+        private readonly struct StoredFile : IDisposable
         {
-            var handle = OpenPhysical(path, directory: false, modify: modify);
-            try { return new FileStream(handle, FileAccess.Read); }
+            internal readonly FileStream Data;
+            internal readonly FileStream Zone;
+
+            internal StoredFile(string path, bool modify = false)
+            {
+                Data = Zone = null;
+                var handle = OpenPhysical(path, directory: false, modify, out var length);
+                try
+                {
+                    Data = new FileStream(handle, FileAccess.Read);
+                    if (length.HasValue) Zone = OpenZone(handle, path, length, shareDelete: modify);
+                }
+                catch
+                {
+                    Data?.Dispose();
+                    handle.Dispose();
+                    throw;
+                }
+            }
+
+            internal void CheckStreamsUnchanged(string path)
+            {
+                if (CheckStreams(Data.SafeFileHandle, directory: false, path) != Zone?.Length)
+                    throw new IOException($"NTFS streams changed during migration: {path}");
+            }
+
+            public void Dispose()
+            {
+                try { Zone?.Dispose(); }
+                finally { Data.Dispose(); }
+            }
+        }
+
+        // The base handle stays open and denies renames. Only open the known
+        // stream on that same physical file. An existing DELETE handle requires
+        // FILE_SHARE_DELETE on all streams, including our own read handle.
+        private static FileStream OpenZone(SafeFileHandle data, string path, long? expectedLength, bool shareDelete)
+        {
+            CheckDirectory(new DirectoryInfo(Path.GetDirectoryName(path)));
+            const uint read = 0x80000000, write = 0x40000000, openReparsePoint = 0x00200000;
+            bool create = !expectedLength.HasValue;
+            string name = path + ZoneStream;
+            var handle = CreateFileW(name, create ? read | write : read,
+                shareDelete ? FileShare.Read | FileShare.Delete : FileShare.Read, IntPtr.Zero,
+                create ? FileMode.CreateNew : FileMode.Open, openReparsePoint, IntPtr.Zero);
+            try
+            {
+                if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var zone) ||
+                    !GetFileInformationByHandle(data, out var file)) throw NativeError(name);
+                if (zone.Volume != file.Volume || zone.Index != file.Index || file.Links != 1 || zone.Links != 1 ||
+                    ((file.Attributes | zone.Attributes) & (FileAttributes.Directory | FileAttributes.ReparsePoint |
+                        FileAttributes.Encrypted | FileAttributes.ReadOnly)) != 0)
+                    throw new IOException($"Expected an ordinary Zone.Identifier on the same file: {path}");
+                var stream = new FileStream(handle, create ? FileAccess.Write : FileAccess.Read);
+                if (create || stream.Length == expectedLength.Value) return stream;
+                stream.Dispose();
+                throw new IOException($"Zone.Identifier length changed during migration: {path}");
+            }
             catch { handle.Dispose(); throw; }
         }
 
-        private static SafeFileHandle OpenPhysical(string path, bool directory, bool modify)
+        private static SafeFileHandle OpenPhysical(string path, bool directory, bool modify) =>
+            OpenPhysical(path, directory, modify, out _);
+
+        private static SafeFileHandle OpenPhysical(string path, bool directory, bool modify, out long? zoneLength)
         {
             const uint read = 0x80000000, delete = 0x10000, setTime = 0x100;
             const uint openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
@@ -228,7 +327,7 @@ namespace GI_Subtitles.Core.Storage
                     throw new IOException($"Cannot move a hard link, reparse point or unexpected entry: {path}");
                 if ((info.Attributes & (FileAttributes.ReadOnly | FileAttributes.Encrypted)) != 0)
                     throw new IOException($"Cannot move a read-only or encrypted item: {path}");
-                CheckStreams(handle, directory, path);
+                zoneLength = CheckStreams(handle, directory, path);
                 return handle;
             }
             catch
@@ -238,24 +337,50 @@ namespace GI_Subtitles.Core.Storage
             }
         }
 
-        // A normal NTFS file has one unnamed ::$DATA stream; a normal
-        // directory has none. A byte copy cannot preserve named streams.
-        private static void CheckStreams(SafeFileHandle handle, bool directory, string path)
+        // FILE_STREAM_INFO names are length-prefixed UTF-16, not NUL terminated.
+        // The ordinary-file path reuses a small buffer and never opens a second
+        // handle. Two allowed records fit even with 8-byte alignment padding.
+        [ThreadStatic] private static byte[] _streamInfo;
+        private static readonly byte[] DefaultStream = Encoding.Unicode.GetBytes("::$DATA");
+
+        private static long? CheckStreams(SafeFileHandle handle, bool directory, string path)
         {
             const int fileStreamInfo = 7, endOfFile = 38, moreData = 234, insufficientBuffer = 122;
-            var stream = new StreamInfo();
-            if (GetFileInformationByHandleEx(handle, fileStreamInfo, ref stream, StreamInfo.Size))
+            const int header = 24;
+            byte[] buffer = _streamInfo ??= new byte[160];
+            if (directory) Array.Clear(buffer, 0, header);
+            if (GetFileInformationByHandleEx(handle, fileStreamInfo, buffer, buffer.Length))
             {
-                if (stream.NextOffset == 0 && stream.NameBytes == (directory ? 0 : "::$DATA".Length * 2))
-                    return;
+                bool primary = false;
+                long? zone = null;
+                for (int offset = 0; offset <= buffer.Length - header;)
+                {
+                    int next = BitConverter.ToInt32(buffer, offset);
+                    int size = BitConverter.ToInt32(buffer, offset + 4);
+                    long length = BitConverter.ToInt64(buffer, offset + 8);
+                    if (directory && next == 0 && size == 0) return null;
+                    if (directory || length < 0 || size <= 0 || (size & 1) != 0 ||
+                        size > buffer.Length - offset - header) break;
+                    if (!primary && buffer.AsSpan(offset + header, size).SequenceEqual(DefaultStream))
+                        primary = true;
+                    else if (!zone.HasValue && size == ZoneStream.Length * 2 &&
+                        string.Equals(Encoding.Unicode.GetString(buffer, offset + header, size),
+                            ZoneStream, StringComparison.OrdinalIgnoreCase))
+                        zone = length;
+                    else break;
+                    if (next == 0 && primary) return zone;
+                    if (next < header + size || (next & 7) != 0 || next > buffer.Length - offset) break;
+                    offset += next;
+                }
             }
             else
             {
                 int error = Marshal.GetLastWin32Error();
-                if (directory && error == endOfFile) return;
+                if (directory && error == endOfFile) return null;
                 if (error != moreData && error != insufficientBuffer) throw NativeError(path);
             }
-            throw new IOException($"Cannot safely move an item with additional NTFS data streams: {path}");
+            throw new IOException($"Unsupported NTFS data stream on {path}. Only file Zone.Identifier streams can be moved. " +
+                "Back up this item with all its streams and move it outside the game folder before retrying.");
         }
 
         private static void SetTimestamp(FileStream file, DateTime utc, string path)
@@ -278,15 +403,9 @@ namespace GI_Subtitles.Core.Storage
         private struct FileInformation
         {
             [FieldOffset(0)] public FileAttributes Attributes;
+            [FieldOffset(28)] public uint Volume;
             [FieldOffset(40)] public uint Links;
-        }
-
-        [StructLayout(LayoutKind.Explicit, Size = StreamInfo.Size)]
-        private struct StreamInfo
-        {
-            public const int Size = 128;
-            [FieldOffset(0)] public uint NextOffset;
-            [FieldOffset(4)] public uint NameBytes;
+            [FieldOffset(44)] public ulong Index;
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -297,7 +416,7 @@ namespace GI_Subtitles.Core.Storage
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, ref StreamInfo info, int size);
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, [Out] byte[] info, int size);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool SetFileTime(SafeFileHandle file, IntPtr created, IntPtr accessed, ref long written);
         [DllImport("kernel32.dll", SetLastError = true)]

@@ -179,32 +179,190 @@ namespace GI_Test
         private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,
             FileMode mode, uint flags, IntPtr template);
 
-        [TestMethod]
-        public void NamedStreamsOnFilesAndFoldersBlockMigrationAndCleanupWithoutDiscardingData()
-        {
-            foreach (bool directory in new[] { false, true })
-            {
-                WithFolders((source, stage) =>
-                {
-                    string file = Path.Combine(source, "data");
-                    File.WriteAllText(file, "keep");
-                    StorageTree.CopyAndVerify(source, stage, null);
-                    string ads = (directory ? source : file) + ":extra";
-                    using (var handle = CreateFileW(ads, 0x40000000, FileShare.None, IntPtr.Zero,
-                        FileMode.CreateNew, 0, IntPtr.Zero))
-                    using (var stream = new FileStream(handle, FileAccess.Write))
-                        stream.WriteByte(37);
+        private const string Zone = ":Zone.Identifier";
 
-                    Assert.Throws<IOException>(() => StorageTree.Measure(source));
-                    Assert.Throws<IOException>(() => StorageTree.CopyAndVerify(source, stage, null, resume: true));
-                    Assert.Throws<IOException>(() => StorageTree.DeleteVerified(source, stage));
-                    Assert.AreEqual("keep", File.ReadAllText(file));
-                    using (var handle = CreateFileW(ads, 0x80000000, FileShare.Read, IntPtr.Zero,
-                        FileMode.Open, 0, IntPtr.Zero))
-                    using (var stream = new FileStream(handle, FileAccess.Read))
-                        Assert.AreEqual(37, stream.ReadByte());
-                });
+        private static FileStream OpenStream(string path, FileMode mode, FileAccess access)
+        {
+            var handle = CreateFileW(path, access == FileAccess.Read ? 0x80000000u : 0x40000000u,
+                FileShare.None, IntPtr.Zero, mode, 0, IntPtr.Zero);
+            if (handle.IsInvalid) throw new IOException($"Cannot open {path}, error {Marshal.GetLastWin32Error()}");
+            try { return new FileStream(handle, access); }
+            catch { handle.Dispose(); throw; }
+        }
+
+        private static void WriteStream(string path, byte[] bytes)
+        {
+            using (var output = OpenStream(path, FileMode.Create, FileAccess.Write))
+                output.Write(bytes, 0, bytes.Length);
+        }
+
+        private static byte[] ReadStream(string path)
+        {
+            using (var input = OpenStream(path, FileMode.Open, FileAccess.Read))
+            using (var result = new MemoryStream())
+            {
+                input.CopyTo(result);
+                return result.ToArray();
             }
+        }
+
+        [TestMethod]
+        [DataRow(129)]
+        [DataRow(0)]
+        public void DownloadedPackPreservesItsZoneBytesAndTimestampThroughCleanup(int length)
+        {
+            WithFolders((source, stage) =>
+            {
+                string file = Path.Combine(source, "TextMapEN.json");
+                string copy = Path.Combine(stage, "TextMapEN.json");
+                File.WriteAllText(file, "language data");
+                var zone = new byte[length];
+                new Random(19).NextBytes(zone);
+                WriteStream(file + Zone, zone);
+                File.SetLastWriteTimeUtc(file, new DateTime(2023, 7, 21, 8, 2, 4, DateTimeKind.Utc));
+                long total = new FileInfo(file).Length + zone.LongLength;
+                Assert.AreEqual(total, StorageTree.Measure(source));
+                foreach (bool resume in new[] { false, true })
+                {
+                    long progress = 0;
+                    StorageTree.CopyAndVerify(source, stage, count => progress += count, resume);
+                    Assert.AreEqual(total, progress);
+                    Assert.AreEqual(total, StorageTree.Measure(stage));
+                    CollectionAssert.AreEqual(zone, ReadStream(copy + Zone));
+                    Assert.AreEqual(File.GetLastWriteTimeUtc(file), File.GetLastWriteTimeUtc(copy));
+                }
+                StorageTree.DeleteVerified(source, stage);
+                Assert.IsFalse(Directory.Exists(source));
+                Assert.AreEqual("language data", File.ReadAllText(copy));
+                CollectionAssert.AreEqual(zone, ReadStream(copy + Zone));
+            });
+        }
+
+        [TestMethod]
+        public void InterruptedZoneResumesOnlyAnExactPrefix()
+        {
+            WithFolders((source, stage) =>
+            {
+                string file = Path.Combine(source, "download");
+                string copy = Path.Combine(stage, "download");
+                File.WriteAllText(file, "pack");
+                var zone = new byte[512 * 1024 + 13];
+                new Random(45).NextBytes(zone);
+                WriteStream(file + Zone, zone);
+                Assert.ThrowsExactly<OperationCanceledException>(() => StorageTree.CopyAndVerify(
+                    source, stage, _ => { throw new OperationCanceledException(); }));
+                byte[] prefix = ReadStream(copy + Zone);
+                Assert.IsTrue(prefix.Length > 0 && prefix.Length < zone.Length);
+                prefix[0] ^= 1;
+                WriteStream(copy + Zone, prefix);
+                Assert.Throws<IOException>(() => StorageTree.CopyAndVerify(source, stage, null, resume: true));
+                CollectionAssert.AreEqual(prefix, ReadStream(copy + Zone));
+                CollectionAssert.AreEqual(zone, ReadStream(file + Zone));
+                prefix[0] ^= 1;
+                WriteStream(copy + Zone, prefix);
+                long progress = 0;
+                StorageTree.CopyAndVerify(source, stage, n => progress += n, resume: true);
+                Assert.AreEqual(StorageTree.Measure(source), progress);
+                Assert.AreEqual("pack", File.ReadAllText(copy));
+                CollectionAssert.AreEqual(zone, ReadStream(copy + Zone));
+            });
+        }
+
+        [TestMethod]
+        [DataRow(3)]
+        [DataRow(4)]
+        public void ChangedOrLongerZoneCannotBeOverwrittenOrAuthorizeCleanup(int length)
+        {
+            WithFolders((source, stage) =>
+            {
+                string file = Path.Combine(source, "download");
+                string copy = Path.Combine(stage, "download");
+                File.WriteAllText(file, "pack");
+                File.WriteAllText(Path.Combine(source, "another"), "keep");
+                byte[] original = { 1, 2, 3 };
+                WriteStream(file + Zone, original);
+                StorageTree.CopyAndVerify(source, stage, null);
+                byte[] changed = length == 3 ? new byte[] { 1, 2, 4 } : new byte[] { 1, 2, 3, 4 };
+                WriteStream(copy + Zone, changed);
+                File.SetLastWriteTimeUtc(copy, File.GetLastWriteTimeUtc(file));
+                Assert.Throws<IOException>(() => StorageTree.Verify(source, stage));
+                Assert.Throws<IOException>(() => StorageTree.CopyAndVerify(source, stage, null, resume: true));
+                Assert.Throws<IOException>(() => StorageTree.DeleteVerified(source, stage));
+                Assert.AreEqual("keep", File.ReadAllText(Path.Combine(source, "another")));
+                CollectionAssert.AreEqual(original, ReadStream(file + Zone));
+                CollectionAssert.AreEqual(changed, ReadStream(copy + Zone));
+            });
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void AnEmptyZoneIsDistinctFromAMissingStream(bool onSource)
+        {
+            WithFolders((source, stage) =>
+            {
+                string file = Path.Combine(source, "download");
+                string copy = Path.Combine(stage, "download");
+                Directory.CreateDirectory(stage);
+                File.WriteAllText(file, "data");
+                File.WriteAllText(copy, "data");
+                WriteStream((onSource ? file : copy) + Zone, Array.Empty<byte>());
+                Assert.Throws<IOException>(() => StorageTree.Verify(source, stage));
+                Assert.Throws<IOException>(() => StorageTree.DeleteVerified(source, stage));
+                if (onSource) StorageTree.CopyAndVerify(source, stage, null, resume: true);
+                else Assert.Throws<IOException>(() => StorageTree.CopyAndVerify(source, stage, null, resume: true));
+                Assert.AreEqual(0, ReadStream(copy + Zone).Length);
+                Assert.AreEqual("data", File.ReadAllText(file));
+            });
+        }
+
+        [TestMethod]
+        public void LockedZoneBlocksPreflightAndCleanupUntilReleased()
+        {
+            WithFolders((source, stage) =>
+            {
+                string file = Path.Combine(source, "pack");
+                string copy = Path.Combine(stage, "pack");
+                File.WriteAllText(file, "data");
+                WriteStream(file + Zone, new byte[] { 42 });
+                using (OpenStream(file + Zone, FileMode.Open, FileAccess.Read))
+                {
+                    Assert.Throws<IOException>(() => StorageTree.Measure(source));
+                    Assert.Throws<IOException>(() => StorageTree.CopyAndVerify(source, stage, null));
+                    Assert.IsFalse(Directory.Exists(stage));
+                }
+                StorageTree.CopyAndVerify(source, stage, null);
+                using (OpenStream(copy + Zone, FileMode.Open, FileAccess.Read))
+                {
+                    Assert.Throws<IOException>(() => StorageTree.Verify(source, stage));
+                    Assert.Throws<IOException>(() => StorageTree.DeleteVerified(source, stage));
+                }
+                Assert.AreEqual(42, ReadStream(file + Zone)[0]);
+                StorageTree.DeleteVerified(source, stage);
+                Assert.AreEqual(42, ReadStream(copy + Zone)[0]);
+            });
+        }
+
+        [TestMethod]
+        [DataRow(false, ":extra")]
+        [DataRow(false, ":Zone.IdentifieX")]
+        [DataRow(true, ":extra")]
+        [DataRow(true, Zone)]
+        public void UnknownStreamsOnFilesAndAllDirectoryStreamsBlockMigrationWithoutDiscardingData(bool directory, string suffix)
+        {
+            WithFolders((source, stage) =>
+            {
+                string file = Path.Combine(source, "data");
+                File.WriteAllText(file, "keep");
+                StorageTree.CopyAndVerify(source, stage, null);
+                string ads = (directory ? source : file) + suffix;
+                WriteStream(ads, new byte[] { 37 });
+                Assert.Throws<IOException>(() => StorageTree.Measure(source));
+                Assert.Throws<IOException>(() => StorageTree.CopyAndVerify(source, stage, null, resume: true));
+                Assert.Throws<IOException>(() => StorageTree.DeleteVerified(source, stage));
+                Assert.AreEqual("keep", File.ReadAllText(file));
+                Assert.AreEqual(37, ReadStream(ads)[0]);
+            });
         }
 
         [TestMethod]
@@ -217,10 +375,12 @@ namespace GI_Test
                 Directory.CreateDirectory(stage);
                 File.WriteAllText(Path.Combine(source, "data"), "prefix and more");
                 File.WriteAllText(other, "prefix");
+                WriteStream(other + Zone, new byte[] { 19 });
                 Assert.IsTrue(CreateHardLinkW(file, other, IntPtr.Zero));
                 Assert.Throws<IOException>(() => StorageTree.CopyAndVerify(source, stage, null, resume: true));
                 Assert.AreEqual("prefix", File.ReadAllText(other));
                 Assert.AreEqual("prefix", File.ReadAllText(file));
+                Assert.AreEqual(19, ReadStream(other + Zone)[0]);
             });
         }
 
