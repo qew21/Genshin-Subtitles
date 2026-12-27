@@ -36,8 +36,8 @@ namespace GI_Subtitles.Views
 
         private string RecognitionBlockedReason()
         {
-            if (data?.engine == null) return "AutoRecognition_Engine";
-            if (!data.IsLiveMatchDataReady) return "AutoRecognition_Data";
+            if (data?.EngineLoadFailed == true) return "AutoRecognition_Engine";
+            if (data?.IsLiveMatchDataReady != true) return "AutoRecognition_Data";
             if (!_overlaySession.HasValidCapture) return "AutoRecognition_Region";
             return null;
         }

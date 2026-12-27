@@ -207,7 +207,14 @@ namespace GI_Subtitles.Common
         /// </summary>
         public static void MergeIdContentArrayFiles(
             string primaryFilePath,
-            IEnumerable<string> overlayFilePaths)
+            IEnumerable<string> overlayFilePaths) =>
+            MergeIdContentArrayFiles(primaryFilePath, overlayFilePaths, allowEmptyPatches: false);
+
+        internal static void MergeIdContentArrayFiles(
+            string primaryFilePath,
+            IEnumerable<string> overlayFilePaths,
+            bool allowEmptyPatches,
+            IReadOnlyList<int> expectedCounts = null)
         {
             if (string.IsNullOrEmpty(primaryFilePath))
             {
@@ -215,12 +222,24 @@ namespace GI_Subtitles.Common
             }
 
             string[] overlays = (overlayFilePaths ?? Enumerable.Empty<string>()).ToArray();
+            if (expectedCounts != null && expectedCounts.Count != overlays.Length + 1)
+                throw new InvalidDataException("The downloaded TextMap file set does not match its manifest.");
+
             var merged = new Dictionary<string, string>(StringComparer.Ordinal);
-            ReadIntoDictionary(primaryFilePath, merged, overwriteExisting: false);
-            foreach (string overlayPath in overlays)
+            // Endfield partitions a single ID space. Its counts include empty
+            // strings, and repeated IDs across chunks would shrink the total.
+            void ReadPart(string path, int index)
             {
-                ReadIntoDictionary(overlayPath, merged, overwriteExisting: true);
+                int start = merged.Count;
+                ReadIntoDictionary(path, merged, overwriteExisting: index > 0 && expectedCounts == null,
+                    requireText: index == 0 || !allowEmptyPatches);
+                int actual = merged.Count - start;
+                if (expectedCounts != null && actual != expectedCounts[index])
+                    throw new InvalidDataException($"TextMap entry count mismatch in {Path.GetFileName(path)}: " +
+                        $"expected {expectedCounts[index]}, received {actual}.");
             }
+            ReadPart(primaryFilePath, 0);
+            for (int i = 0; i < overlays.Length; i++) ReadPart(overlays[i], i + 1);
 
             string mergedPath = primaryFilePath + ".normalized";
             if (File.Exists(mergedPath)) File.Delete(mergedPath);
@@ -253,8 +272,23 @@ namespace GI_Subtitles.Common
         private static void ReadIntoDictionary(
             string filePath,
             IDictionary<string, string> destination,
-            bool overwriteExisting)
+            bool overwriteExisting,
+            bool requireText)
         {
+            // Count usable text in this file while parsing it. A later shard
+            // may replace existing IDs without increasing the dictionary size.
+            var ids = overwriteExisting ? new HashSet<string>(StringComparer.Ordinal) : null;
+            bool hasText = false;
+            void Store(string id, string content)
+            {
+                // Overlays may supersede an earlier file, never another record
+                // from the same file. The primary map already tracks its IDs.
+                if (ids != null ? !ids.Add(id) : destination.ContainsKey(id))
+                    throw new InvalidDataException($"Duplicate TextMap Id in {Path.GetFileName(filePath)}: {id}");
+                destination[id] = content;
+                if (!hasText) hasText = !string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(content);
+            }
+
             using (var inputStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var streamReader = new StreamReader(inputStream, Encoding.UTF8, true, 8192))
             using (var jsonReader = new JsonTextReader(streamReader) { DateParseHandling = DateParseHandling.None })
@@ -276,11 +310,10 @@ namespace GI_Subtitles.Common
                         }
 
                         JObject record = JObject.Load(jsonReader);
-                        AddRecord(
-                            record["Id"]?.Value<string>(),
-                            record["Content"],
-                            destination,
-                            overwriteExisting);
+                        string id = record["Id"]?.Value<string>();
+                        var content = record["Content"];
+                        ValidateRecord(id, content?.Type == JTokenType.String);
+                        Store(id, content.Value<string>());
                     }
 
                     if (jsonReader.TokenType != JsonToken.EndArray)
@@ -288,17 +321,17 @@ namespace GI_Subtitles.Common
                         throw new InvalidDataException("The TextMap array is incomplete.");
                     }
                     ReadEndOfDocument(jsonReader);
-                    return;
                 }
-
-                if (jsonReader.TokenType == JsonToken.StartObject)
+                else if (jsonReader.TokenType == JsonToken.StartObject)
                 {
-                    ReadObjectRecords(jsonReader, (id, content) =>
-                        StoreRecord(id, content, destination, overwriteExisting));
-                    return;
+                    ReadObjectRecords(jsonReader, Store);
                 }
-
-                throw new InvalidDataException($"Unsupported TextMap root token: {jsonReader.TokenType}.");
+                else
+                {
+                    throw new InvalidDataException($"Unsupported TextMap root token: {jsonReader.TokenType}.");
+                }
+                if (!hasText && (requireText || ids?.Count > 0))
+                    throw new InvalidDataException($"No usable text records in TextMap file: {Path.GetFileName(filePath)}");
             }
         }
 
@@ -340,16 +373,6 @@ namespace GI_Subtitles.Common
             }
         }
 
-        private static void AddRecord(
-            string id,
-            JToken contentToken,
-            IDictionary<string, string> destination,
-            bool overwriteExisting)
-        {
-            ValidateRecord(id, contentToken?.Type == JTokenType.String);
-            StoreRecord(id, contentToken.Value<string>(), destination, overwriteExisting);
-        }
-
         private static void ValidateRecord(string id, bool hasStringContent)
         {
             if (string.IsNullOrEmpty(id))
@@ -362,21 +385,5 @@ namespace GI_Subtitles.Common
             }
         }
 
-        private static void StoreRecord(
-            string id, string content, IDictionary<string, string> destination, bool overwriteExisting)
-        {
-            if (overwriteExisting)
-            {
-                destination[id] = content;
-            }
-            else if (destination.ContainsKey(id))
-            {
-                throw new InvalidDataException($"Duplicate TextMap Id: {id}");
-            }
-            else
-            {
-                destination.Add(id, content);
-            }
-        }
     }
 }

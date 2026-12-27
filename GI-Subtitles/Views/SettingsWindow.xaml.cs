@@ -43,6 +43,7 @@ using GI_Subtitles.Core.Overlay;
 using GI_Subtitles.Core.Screen;
 using GI_Subtitles.Core.UI;
 using GI_Subtitles.Models;
+using GI_Subtitles.Services.OCR;
 using GI_Subtitles.Services.Translation;
 using GI_Subtitles.Services.Video;
 using GI_Subtitles.Common;
@@ -82,7 +83,10 @@ namespace GI_Subtitles.Views
         readonly Stopwatch sw = new Stopwatch();
         readonly static string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GI-Subtitles");
         readonly string outpath = Path.Combine(dataDir, "out");
-        public PaddleOCREngine engine;
+        private readonly OcrModels _models = new OcrModels(input => LoadEngine(input));
+        internal OcrModels.Model ActiveOcr { get; private set; }
+        internal bool EngineLoadFailed { get; private set; }
+        public PaddleOCREngine engine => ActiveOcr?.Engine;
         private Bitmap bitmap;
         double Scale = 1;
         INotifyIcon notifyIcon;
@@ -134,10 +138,13 @@ namespace GI_Subtitles.Views
         // Selector changes are drafts. Only Apply replaces this snapshot, including
         // when switching back to the same game while an earlier load is in flight.
         private MatchSelection _appliedMatch;
-        public bool IsLiveMatchDataReady => Matcher != null && contentDict.Count > 0 && !IsDataIncomplete &&
-            _appliedMatch.Game == Game && _appliedMatch.Game == _overlaySession.AppliedGame &&
-            _appliedMatch.Input == InputLanguage && _appliedMatch.Output == OutputLanguage &&
-            _appliedMatch.Second == OutputLanguage2;
+        // Matcher and ActiveOcr are published together for the applied selection.
+        // Editing a dropdown or the draft's repair warning must not stop live OCR.
+        public bool IsLiveMatchDataReady => engine != null && Matcher != null && contentDict.Count > 0 &&
+            _appliedMatch.Game == _overlaySession.AppliedGame;
+        private bool IsToolDataReady => IsLiveMatchDataReady && !IsDataIncomplete &&
+            _appliedMatch.MatchesDraft(Game, InputLanguage,
+                OutputSelector.SelectedItems.Cast<string>().Select(name => OutputLanguages[name]));
 
         public void SetAutoRecognitionStatus(string key)
         {
@@ -292,12 +299,14 @@ namespace GI_Subtitles.Views
             _isInitializingOutputSelection = false;
             OutputConfirmButton.IsEnabled = false;
 
+            bool unavailable = !IsLanguageSelectableForGame(Game, InputLanguage) ||
+                !IsLanguageSelectableForGame(Game, OutputLanguage) ||
+                (!string.IsNullOrEmpty(OutputLanguage2) && !IsLanguageSelectableForGame(Game, OutputLanguage2));
+            ReadDraftOutputs();
             CaptureDownloadSelectionBaseline();
             DisplayLocalFileDates();
             UpdateDefaultDownloadSelections();
-            if (!IsLanguageSelectableForGame(Game, InputLanguage) ||
-                !IsLanguageSelectableForGame(Game, OutputLanguage) ||
-                (!string.IsNullOrEmpty(OutputLanguage2) && !IsLanguageSelectableForGame(Game, OutputLanguage2)))
+            if (unavailable)
             {
                 ShowUnavailableLanguage(Game);
             }
@@ -1319,17 +1328,19 @@ namespace GI_Subtitles.Views
 
             bool useTextMapCatalog = HasCompleteTextMapCatalog(_currentGameConfig);
             string inputMappedLanguage = GetMappedLanguageLabel(InputLanguage);
-            string outputMappedLanguage = GetMappedLanguageLabel(OutputLanguage);
             SetDownloadUrlTextBox(
                 InputLangDownloadUrl,
                 useTextMapCatalog ? null : _currentGameConfig.GetDownloadUrl(InputLanguage, true),
                 useTextMapCatalog,
                 inputMappedLanguage);
-            SetDownloadUrlTextBox(
-                OutputLangDownloadUrl,
-                useTextMapCatalog ? null : _currentGameConfig.GetDownloadUrl(OutputLanguage, false),
-                useTextMapCatalog,
-                outputMappedLanguage);
+            if (string.IsNullOrEmpty(OutputLanguage))
+                SetDownloadUrlTextBox(OutputLangDownloadUrl, string.Empty, false, string.Empty);
+            else
+                SetDownloadUrlTextBox(
+                    OutputLangDownloadUrl,
+                    useTextMapCatalog ? null : _currentGameConfig.GetDownloadUrl(OutputLanguage, false),
+                    useTextMapCatalog,
+                    GetMappedLanguageLabel(OutputLanguage));
 
             if (!string.IsNullOrEmpty(OutputLanguage2))
             {
@@ -1475,8 +1486,19 @@ namespace GI_Subtitles.Views
             // intentionally deferred until the user clicks Apply.
             if (!_isInitializingOutputSelection && OutputConfirmButton != null)
             {
+                ReadDraftOutputs();
+                DisplayLocalFileDates();
+                UpdateDefaultDownloadSelections();
                 OutputConfirmButton.IsEnabled = true;
             }
+        }
+
+        private void ReadDraftOutputs()
+        {
+            var outputs = OutputSelector.SelectedItems.Cast<string>().Select(name => OutputLanguages[name]).ToArray();
+            OutputLanguage = outputs.FirstOrDefault() ?? string.Empty;
+            OutputLanguage2 = outputs.ElementAtOrDefault(1);
+            DownloadOutputCheckBox.IsEnabled = outputs.Length != 0;
         }
 
         internal sealed class MatchSelection
@@ -1498,6 +1520,10 @@ namespace GI_Subtitles.Views
 
             public bool IsCurrent(MatchSelection applied, string appliedGame) =>
                 this == applied && Game == appliedGame;
+
+            public bool MatchesDraft(string game, string input, IEnumerable<string> outputs) =>
+                Game == game && Input == input && outputs.SequenceEqual(
+                    string.IsNullOrEmpty(Second) ? new[] { Output } : new[] { Output, Second });
 
             public bool Uses(LanguagePackBatch batch) =>
                 batch.Game == Game && batch.Files.Any(file =>
@@ -1582,9 +1608,11 @@ namespace GI_Subtitles.Views
 
             Stopwatch loadStopwatch = Stopwatch.StartNew();
             await _dataLoadLock.WaitAsync();
+            bool loadingModel = false;
             try
             {
                 if (!selection.IsCurrent(_appliedMatch, _overlaySession.AppliedGame)) return;
+                EngineLoadFailed = false;
                 Status.Content = "Data loading......";
                 _overlaySession.NoteLanguagePackLoadStarted(packLabel);
                 if (!selection.FilesExist())
@@ -1595,15 +1623,19 @@ namespace GI_Subtitles.Views
                     return;
                 }
 
-                LoadedMatchData loaded = await Task.Run(() =>
+                var (model, loaded) = await Task.Run(() =>
                 {
-                    lock (TextSearchLookup.LoadLock) return selection.Load(renew);
+                    loadingModel = true;
+                    var ocr = _models.Get(selection.Input);
+                    loadingModel = false;
+                    lock (TextSearchLookup.LoadLock) return (ocr, selection.Load(renew));
                 });
 
                 if (!selection.IsCurrent(_appliedMatch, _overlaySession.AppliedGame)) return;
                 if (loaded.Content.Count == 0)
                     throw new InvalidDataException($"No matching entries in {game} ({packLabel}).");
 
+                ActiveOcr = model;
                 contentDict = loaded.Content;
                 Matcher = loaded.Matcher;
                 _overlaySession.SetDialogueLanguages(inputLanguage, outputLanguage, outputLanguage2);
@@ -1622,6 +1654,7 @@ namespace GI_Subtitles.Views
                 Logger.Log.Error(ex);
                 if (selection.IsCurrent(_appliedMatch, _overlaySession.AppliedGame))
                 {
+                    EngineLoadFailed = loadingModel;
                     InvalidateMatchData();
                     Status.Content = ex.Message;
                     _overlaySession.NoteLanguagePackLoadFinished(packLabel, false);
@@ -1652,7 +1685,11 @@ namespace GI_Subtitles.Views
                 inputFilePathDate.Text = $"{inputFilePath} not found";
             }
 
-            if (File.Exists(outputFilePath))
+            if (string.IsNullOrEmpty(OutputLanguage))
+            {
+                outputFilePathDate.Text = "Output language not selected";
+            }
+            else if (File.Exists(outputFilePath))
             {
                 DateTime modDate2 = File.GetLastWriteTime(outputFilePath);
                 outputFilePathDate.Text = $"{outputFilePath} file date {modDate2}";
@@ -1700,7 +1737,7 @@ namespace GI_Subtitles.Views
                 // Keep the existing update behavior: when languages are unchanged,
                 // all selected packs stay checked by default.
                 DownloadInputCheckBox.IsChecked = true;
-                DownloadOutputCheckBox.IsChecked = true;
+                DownloadOutputCheckBox.IsChecked = !string.IsNullOrEmpty(OutputLanguage);
                 DownloadOutput2CheckBox.IsChecked = !string.IsNullOrEmpty(OutputLanguage2);
                 return;
             }
@@ -2025,7 +2062,7 @@ namespace GI_Subtitles.Views
                 var selection = (InputLanguage, OutputLanguage, OutputLanguage2);
                 using var batch = new LanguagePackBatch(dataDir, Game, _currentGameConfig,
                     (DownloadInputCheckBox.IsChecked == true, InputLanguage, true),
-                    (DownloadOutputCheckBox.IsChecked == true, OutputLanguage, false),
+                    (!string.IsNullOrEmpty(OutputLanguage) && DownloadOutputCheckBox.IsChecked == true, OutputLanguage, false),
                     (!string.IsNullOrEmpty(OutputLanguage2) && DownloadOutput2CheckBox.IsChecked == true, OutputLanguage2, false));
                 LanguagePackFolderPath.Text = batch.Folder;
                 if (batch.Files.Count == 0)
@@ -2384,7 +2421,9 @@ namespace GI_Subtitles.Views
             string destinationPath,
             string language,
             string resourceName,
-            Uri alreadyDownloadedPrimaryUri = null)
+            Uri alreadyDownloadedPrimaryUri = null,
+            bool allowEmptyPatches = false,
+            IReadOnlyList<int> expectedCounts = null)
         {
             if (partUris == null || partUris.Count == 0)
             {
@@ -2432,10 +2471,10 @@ namespace GI_Subtitles.Views
                     await PerformDownloadAsync(additionalUris[index], partPath);
                 }
 
-                if (overlayPaths.Count > 0)
+                if (overlayPaths.Count > 0 || expectedCounts != null)
                 {
                     await Task.Run(() => TextMapNormalizer.MergeIdContentArrayFiles(
-                        destinationPath, overlayPaths));
+                        destinationPath, overlayPaths, allowEmptyPatches, expectedCounts));
                 }
                 else
                 {
@@ -2503,8 +2542,10 @@ namespace GI_Subtitles.Views
 
             IReadOnlyList<Uri> partUris = WutheringTextMapSource.ParsePartUris(
                 mainPartUri, directoryJson);
+            // multi_text is required. A later multi_text_* patch may have
+            // no changes for this language, unlike a required numbered shard.
             await DownloadAndMergeTextMapFileSetAsync(
-                partUris, destinationPath, "Wuthering", "TextMap", mainPartUri);
+                partUris, destinationPath, "Wuthering", "TextMap", mainPartUri, allowEmptyPatches: true);
         }
 
         private async Task DownloadAndMergeEndfieldChunksAsync(Uri firstChunkUri, string destinationPath)
@@ -2527,9 +2568,9 @@ namespace GI_Subtitles.Views
             }
 
             IReadOnlyList<Uri> chunkUris = EndfieldTextMapSource.ParseChunkUris(
-                firstChunkUri, manifestJson);
+                firstChunkUri, manifestJson, out var expectedCounts);
             await DownloadAndMergeTextMapFileSetAsync(
-                chunkUris, destinationPath, "Endfield", "TextMap", firstChunkUri);
+                chunkUris, destinationPath, "Endfield", "TextMap", firstChunkUri, expectedCounts: expectedCounts);
         }
 
         private async Task PerformDownloadAsync(Uri uri, string destinationPath)
@@ -2602,15 +2643,6 @@ namespace GI_Subtitles.Views
             Environment.Exit(0);
         }
 
-        public void LoadEngine()
-        {
-            if (engine != null)
-            {
-                engine.Dispose();
-            }
-            engine = LoadEngine(_appliedMatch.Input);
-        }
-
         public static PaddleOCREngine LoadEngine(
             string input,
             string modelVersion = "V6",
@@ -2680,12 +2712,11 @@ namespace GI_Subtitles.Views
         }
         private void TestButton_Click(object sender, RoutedEventArgs e)
         {
-            if (!IsLiveMatchDataReady)
+            if (!IsToolDataReady)
             {
                 System.Windows.MessageBox.Show((string)FindResource("AutoRecognition_Data"));
                 return;
             }
-            LoadEngine();
             string testFile = _currentGameConfig?.TestFile ?? (InputLanguage + ".jpg");
             string report = "";
             try
@@ -2757,7 +2788,14 @@ namespace GI_Subtitles.Views
 
         private void RegionButton_Click(object sender, RoutedEventArgs e)
         {
-            LoadEngine();
+            PaddleOCREngine regionEngine;
+            try { regionEngine = _models.Get(_appliedMatch.Input).Engine; }
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                System.Windows.MessageBox.Show(ex.GetBaseException().Message);
+                return;
+            }
 
             int idx = 0;
             string configRegion = Config.Get<string>("Region");
@@ -2793,7 +2831,7 @@ namespace GI_Subtitles.Views
                     {
                         continue;
                     }
-                    var res = engine.DetectText(bitmap);
+                    var res = regionEngine.DetectText(bitmap);
                     foreach (var i in res.TextBlocks)
                     {
                         Logger.Log.Debug(i);
@@ -2825,11 +2863,13 @@ namespace GI_Subtitles.Views
 
         private void ConvertButton_Click(object sender, RoutedEventArgs e)
         {
-            if (!IsLiveMatchDataReady)
+            if (!IsToolDataReady)
             {
                 System.Windows.MessageBox.Show((string)FindResource("AutoRecognition_Data"));
                 return;
             }
+            var processor = new SrtProcessor(contentDict);
+            var matcher = Matcher;
             var dialog = new Microsoft.Win32.OpenFileDialog
             {
                 Filter = "Subtitle file|*.srt|All files|*.*",
@@ -2839,7 +2879,6 @@ namespace GI_Subtitles.Views
 
             if (dialog.ShowDialog() == true)
             {
-                var processor = new SrtProcessor(this.contentDict);
                 int successCount = 0;
                 int failCount = 0;
                 var errors = new List<string>();
@@ -2855,7 +2894,7 @@ namespace GI_Subtitles.Views
                         }
 
                         var subtitles = processor.ReadSrtFile(file);
-                        var processedSubtitles = processor.ProcessSubtitles(Matcher, subtitles);
+                        var processedSubtitles = processor.ProcessSubtitles(matcher, subtitles);
 
                         // Output the file to the same directory, add the .convert suffix to the file name
                         string outputPath = Path.Combine(
@@ -2894,11 +2933,7 @@ namespace GI_Subtitles.Views
 
         private void VideoButton_Click(object sender, RoutedEventArgs e)
         {
-            if (engine == null)
-            {
-                LoadEngine();
-            }
-            if (!IsLiveMatchDataReady)
+            if (!IsToolDataReady)
             {
                 // Ensure dictionary is loaded before opening video window
                 System.Windows.MessageBox.Show("Please load/check data in the current window first, so that the translation dictionary can be built before opening the video extraction window.", "Note",
@@ -3160,7 +3195,7 @@ namespace GI_Subtitles.Views
             {
                 try
                 {
-                    engine.Dispose();
+                    _models.Dispose();
                 }
                 catch
                 {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using GI_Subtitles.Common;
 using GI_Subtitles.Models;
 using GI_Subtitles.Views;
 using GI_Subtitles.Core.Screen;
@@ -64,6 +65,84 @@ namespace GI_Test
                 Assert.ThrowsExactly<InvalidDataException>(() => batch.Install());
                 foreach (var file in batch.Files) Assert.AreEqual("old", File.ReadAllText(file.Path));
             }, "CHS", "EN");
+        }
+
+        [TestMethod]
+        [DataRow("StarRail", "KR", false, 0, "{}")]
+        [DataRow("StarRail", "KR", false, 1, "[]")]
+        [DataRow("StarRail", "KR", false, 1, "{\"2\":\"ok\",\"2\":\"\"}")]
+        [DataRow("Genshin", "EN", true, 1, "[{\"Id\":\"2\",\"Content\":\"ok\"},{\"Id\":\"2\",\"Content\":\"\"}]")]
+        [DataRow("Genshin", "EN", false, 1, "{\"2\":\" \"}")]
+        [DataRow("Genshin", "EN", true, 0, "[]")]
+        [DataRow("Genshin", "EN", true, 1, "[{\"Id\":\"2\",\"Content\":\"\"}]")]
+        public void EmptyRequiredShardPreservesInstalledPackAndCacheUntilRetry(
+            string game, string language, bool medium, int emptyIndex, string empty)
+        {
+            WithPackBatch(game, batch =>
+            {
+                string input = batch.Files[0].Path;
+                string output = batch.Files[1].Path;
+                string cache = Path.Combine(batch.Folder, $"TextMapCHS_TextMap{language}.json");
+                var paths = new List<string> { input, output };
+                if (game == "Genshin")
+                {
+                    paths.Add(VoiceContentHelper.GetGenshinMediumFilePath(input));
+                    paths.Add(VoiceContentHelper.GetGenshinMediumFilePath(output));
+                }
+                const string installed = "{\"1\":\"old1\",\"2\":\"old2\"}";
+                foreach (string path in paths)
+                {
+                    File.WriteAllText(path, installed);
+                    File.WriteAllText(batch.StagingPath(path), DownloadedMap);
+                }
+                File.WriteAllText(cache, "cached");
+                string target = medium ? VoiceContentHelper.GetGenshinMediumFilePath(output) : output;
+                string primary = batch.StagingPath(target);
+                string[] parts = { primary, primary + ".part1" };
+                File.WriteAllText(parts[1], "{\"2\":\"added\"}");
+                File.WriteAllText(parts[emptyIndex], empty);
+                Action publish = () =>
+                {
+                    TextMapNormalizer.MergeIdContentArrayFiles(primary, new[] { parts[1] });
+                    batch.Install();
+                };
+                var failure = Assert.ThrowsExactly<InvalidDataException>(publish);
+                StringAssert.Contains(failure.Message, Path.GetFileName(parts[emptyIndex]));
+                foreach (string path in paths) Assert.AreEqual(installed, File.ReadAllText(path));
+                Assert.AreEqual("cached", File.ReadAllText(cache));
+                Assert.IsFalse(File.Exists(primary + ".normalized"));
+
+                File.WriteAllText(parts[emptyIndex], emptyIndex == 0 ? DownloadedMap : "{\"2\":\"added\"}");
+                publish();
+                StringAssert.Contains(File.ReadAllText(target), "added");
+                Assert.IsFalse(File.Exists(cache));
+            }, "CHS", language);
+        }
+
+        [TestMethod]
+        public void WutheringAllowsEmptyPatchesButRequiresThePrimaryTable()
+        {
+            WithPackBatch("Wuthering", batch =>
+            {
+                string output = batch.Files.Single().Path;
+                string staged = batch.StagingPath(output);
+                string patch = staged + ".part1";
+                File.WriteAllText(staged, "{}");
+                File.WriteAllText(patch, DownloadedMap);
+                Assert.ThrowsExactly<InvalidDataException>(() =>
+                    TextMapNormalizer.MergeIdContentArrayFiles(staged, new[] { patch }, allowEmptyPatches: true));
+                Assert.AreEqual("{}", File.ReadAllText(staged));
+
+                File.WriteAllText(staged, DownloadedMap);
+                File.WriteAllText(patch, "{\"1\":\"\"}");
+                Assert.ThrowsExactly<InvalidDataException>(() =>
+                    TextMapNormalizer.MergeIdContentArrayFiles(staged, new[] { patch }, allowEmptyPatches: true));
+                Assert.AreEqual(DownloadedMap, File.ReadAllText(staged));
+                File.WriteAllText(patch, "[]");
+                TextMapNormalizer.MergeIdContentArrayFiles(staged, new[] { patch }, allowEmptyPatches: true);
+                batch.Install();
+                Assert.AreEqual(DownloadedMap, File.ReadAllText(output));
+            }, "EN");
         }
 
         [TestMethod]

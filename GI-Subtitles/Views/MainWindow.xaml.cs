@@ -305,10 +305,6 @@ namespace GI_Subtitles.Views
         private const uint VK_H = 0x48; // Virtual key code for H
         private const uint VK_D = 0x44;
         private double Scale = GetDpiForSystem() / 96f;
-        // Use an LRU cache to limit memory usage to 30 entries (mapping from image hash to OCR text)
-        LRUCache<string, string> BitmapDict = new LRUCache<string, string>(30);
-        // Subtitle-filtered and generic region OCR can produce different text for the same frame.
-        private readonly LRUCache<string, string> RegionBitmapDict = new LRUCache<string, string>(30);
         private readonly LRUCache<string, bool> AudioList = new LRUCache<string, bool>(4096);
         string InputLanguage = Config.Get<string>("Input");
         string OutputLanguage = Config.Get<string>("Output");
@@ -1459,15 +1455,6 @@ namespace GI_Subtitles.Views
                 }
                 );
             }
-            Stopwatch engineLoadStopwatch = debug ? Stopwatch.StartNew() : null;
-            data.LoadEngine();
-            if (debug)
-            {
-                Logger.Log.Info(
-                    $"[Startup timing] OCR engine ready elapsedMs={engineLoadStopwatch.Elapsed.TotalMilliseconds:F1}, " +
-                    $"mainWindowLoadedElapsedMs={loadedStopwatch.Elapsed.TotalMilliseconds:F1}");
-            }
-
             UpdateOcrSamplingInterval();
             OCRTimer.Tick += GetOCR;    // Delegate: method to execute
 
@@ -3534,6 +3521,7 @@ namespace GI_Subtitles.Views
             int recognitionEpoch = _recognitionEpoch;
             string ocrGame = _overlaySession.AppliedGame;
             OptimizedMatcher scanMatcher = data?.Matcher;
+            var scanEngine = data?.engine;
             int broadFallbackMissLimit = _overlaySession.HasValidCapture ? 2 : 6;
             Stopwatch postProcessStopwatch = null;
             AutoRegionScanResult scan = null;
@@ -3615,7 +3603,7 @@ namespace GI_Subtitles.Views
                         }
 
                         Stopwatch ocrStopwatch = recordId != 0 ? Stopwatch.StartNew() : null;
-                        OCRResult ocrResult = data.engine.DetectTextFromMat(ocrFrame);
+                        OCRResult ocrResult = scanEngine.DetectTextFromMat(ocrFrame);
                         return new AutoRegionScanResult
                         {
                             OcrResult = ocrResult,
@@ -4252,9 +4240,8 @@ namespace GI_Subtitles.Views
             // Per-pair OCR already has an explicitly configured capture area.
             // Keep all text inside it; filter only requests without a pair region.
             bool useSubtitleTextFilter = !pairIndex.HasValue;
-            LRUCache<string, string> imageTextCache = useSubtitleTextFilter
-                ? BitmapDict
-                : RegionBitmapDict;
+            var model = data.ActiveOcr;
+            var imageTextCache = useSubtitleTextFilter ? model.Subtitles : model.Regions;
             long diagnosticId = Interlocked.Increment(ref _ocrDiagnosticSequence);
             long ocrStartedTimestamp = Stopwatch.GetTimestamp();
             DateTime previousOcrStartedUtc = _lastOcrStartedUtc;
@@ -4390,8 +4377,8 @@ namespace GI_Subtitles.Views
                                     : "paddle-ocr-region";
                                 Stopwatch ocrStopwatch = diagnosticId != 0 ? Stopwatch.StartNew() : null;
                                 OCRResult ocrResult = useSubtitleTextFilter
-                                    ? data.engine.DetectSubtitleTextFromMat(frameToProcess)
-                                    : data.engine.DetectTextFromMat(frameToProcess);
+                                    ? model.Engine.DetectSubtitleTextFromMat(frameToProcess)
+                                    : model.Engine.DetectTextFromMat(frameToProcess);
                                 ocrMs = ocrStopwatch?.Elapsed.TotalMilliseconds ?? 0;
                                 detectedTextRegionCount = ocrResult?.DetectedTextRegionCount ?? 0;
                                 recognizedTextRegionCount = ocrResult?.RecognizedTextRegionCount ?? 0;
