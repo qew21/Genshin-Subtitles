@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using GI_Subtitles.Models;
 using GI_Subtitles.Services.Translation;
@@ -17,6 +19,64 @@ namespace GI_Test
     [TestClass]
     public class TestTextSearchWindowCancellation
     {
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowEnabled(IntPtr handle);
+
+        [TestMethod]
+        [Timeout(30000)]
+        public void ReopeningModalSettingsKeepsExistingFavoritesAndSearchInteractive()
+        {
+            GetDispatcher().Invoke(() =>
+            {
+                string directory = Path.Combine(Path.GetTempPath(), "GI-Tools-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(directory);
+                var store = new GI_Subtitles.Core.Favorites.FavoriteStore(Path.Combine(directory, "test.db"));
+                var games = new[] { new GameMetadata { Name = "ReviewGame" } };
+                var owner = new Window();
+                var dialog = new Window();
+                var folder = new FavoritesWindow(store, games, "zh-CN");
+                var search = new TextSearchWindow(games, directory, "zh-CN", "ReviewGame", "CHS", "EN", store);
+                bool Enabled(Window w) => w.IsVisible && IsWindowEnabled(new WindowInteropHelper(w).Handle);
+                try
+                {
+                    foreach (var w in new Window[] { owner, dialog, folder, search })
+                    {
+                        w.ShowActivated = false;
+                        w.ShowInTaskbar = false;
+                        w.WindowStartupLocation = WindowStartupLocation.Manual;
+                        w.Left = w.Top = -10000;
+                    }
+                    owner.Show();
+                    folder.Owner = search.Owner = owner;
+                    folder.Query.Text = "retained";
+                    search.Show();
+                    folder.Show();
+                    bool toolsEnabled = false, ownerDisabled = false;
+                    dialog.Loaded += (sender, args) =>
+                    {
+                        try
+                        {
+                            toolsEnabled = Enabled(folder) && Enabled(search);
+                            ownerDisabled = !Enabled(owner);
+                        }
+                        finally { dialog.Close(); }
+                    };
+                    SettingsWindow.ShowSettingsDialog(dialog);
+                    Assert.IsTrue(toolsEnabled);
+                    Assert.IsTrue(ownerDisabled);
+                    Assert.IsTrue(Enabled(owner) && Enabled(folder) && Enabled(search));
+                    Assert.AreEqual("retained", folder.Query.Text);
+                }
+                finally
+                {
+                    folder.Close();
+                    search.Close();
+                    owner.Close();
+                    Directory.Delete(directory, true);
+                }
+            });
+        }
+
         [TestMethod]
         [DataRow(false)]
         [DataRow(true)]

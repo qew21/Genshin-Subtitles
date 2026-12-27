@@ -394,7 +394,7 @@ namespace GI_Subtitles.Views
                     return;
                 }
 
-                ShowDialog();
+                ShowSettingsDialog(this);
             };
 
             if (Dispatcher.CheckAccess())
@@ -404,6 +404,49 @@ namespace GI_Subtitles.Views
             else
             {
                 Dispatcher.Invoke(open);
+            }
+        }
+
+        internal static void ShowSettingsDialog(Window dialog)
+        {
+            // ShowDialog disables every visible window on this dispatcher. The
+            // modeless tools must stay usable across settings sessions.
+            var tools = System.Windows.Application.Current.Windows.OfType<Window>()
+                .Where(w => (w is FavoritesWindow || w is TextSearchWindow || w is ActivityLogWindow) && w.IsVisible)
+                .ToArray();
+            bool restored = false;
+            void RestoreTools()
+            {
+                if (restored) return;
+                restored = true;
+                foreach (Window tool in tools)
+                {
+                    if (tool.IsVisible || !tool.IsLoaded) continue;
+                    bool activate = tool.ShowActivated;
+                    try
+                    {
+                        tool.ShowActivated = false;
+                        tool.Show();
+                    }
+                    finally { tool.ShowActivated = activate; }
+                }
+            }
+
+            void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+            {
+                if (dialog.IsVisible) RestoreTools();
+            }
+
+            dialog.IsVisibleChanged += OnVisibilityChanged;
+            try
+            {
+                foreach (Window tool in tools) tool.Hide();
+                dialog.ShowDialog();
+            }
+            finally
+            {
+                dialog.IsVisibleChanged -= OnVisibilityChanged;
+                RestoreTools();
             }
         }
 
