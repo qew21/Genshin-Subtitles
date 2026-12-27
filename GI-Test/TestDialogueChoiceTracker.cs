@@ -25,6 +25,80 @@ namespace GI_Test
             return frame;
         }
 
+        private static Mat TicketFrame(int count, bool highlight = false)
+        {
+            var frame = Frame(highlight: highlight);
+            Cv2.Rectangle(frame, new Rect(1225, 474, 375, 52), Scalar.All(highlight ? 230 : 50), -1);
+            Cv2.PutText(frame, $"Give me {count} tickets", new Point(1230, 508),
+                HersheyFonts.HersheySimplex, 0.78, Scalar.All(highlight ? 60 : 240), 2);
+            return frame;
+        }
+
+        [TestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public void OneDigitChangesTheTargetEvenWhenClickingDuringHoverGrace(bool clickImmediately)
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(TicketFrame(10), 100, First);
+                var old = tracker.Current(First, 270);
+                Assert.IsNotNull(old);
+                old.Translation = "10 tickets";
+                old.VoiceKey = "Give me 10 tickets";
+                old.Readable = true;
+
+                tracker.Observe(TicketFrame(20), 300, First);
+                Assert.AreSame(old, tracker.Current(First, 310), "A single bad frame retains the preview.");
+                if (!clickImmediately)
+                {
+                    tracker.Observe(TicketFrame(20), 420, First);
+                    tracker.Observe(TicketFrame(20), 540, First);
+                    var next = tracker.Current(First, 620);
+                    Assert.IsNotNull(next);
+                    Assert.AreNotSame(old, next);
+                    Assert.IsNull(next.Translation);
+                }
+
+                int down = clickImmediately ? 315 : 635;
+                tracker.Press(First, down);
+                tracker.Release(First, down + 5);
+                var choice = tracker.Current(First, down + 10);
+                Assert.IsNotNull(choice);
+                Assert.AreNotSame(old, choice);
+                Assert.IsNull(choice.VoiceKey);
+                Assert.IsFalse(choice.Readable);
+                choice.Translation = "20 tickets";
+                choice.VoiceKey = "Give me 20 tickets";
+                choice.Readable = true;
+                tracker.Observe(Frame(false), down + 65, First);
+                tracker.Observe(Frame(false), down + 145, First);
+                Assert.IsTrue(tracker.Confirmed);
+                Assert.AreSame(choice, tracker.Current(First, down + 165));
+            }
+        }
+
+        [TestMethod]
+        public void ChangedDigitConfirmsClickedRowWhileInvertedTextDoesNot()
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(TicketFrame(10), 100, First);
+                tracker.Press(First, 120);
+                tracker.Release(First, 140);
+                var choice = tracker.Current(First, 150);
+                Assert.IsNotNull(choice);
+                tracker.Observe(TicketFrame(10, true), 170, First);
+                tracker.Observe(TicketFrame(10, true), 250, First);
+                Assert.IsFalse(tracker.Confirmed);
+                tracker.Observe(TicketFrame(20), 330, First);
+                Assert.IsFalse(tracker.Confirmed);
+                tracker.Observe(TicketFrame(20), 410, First);
+                Assert.IsTrue(tracker.Confirmed);
+                Assert.AreSame(choice, tracker.Current(First, 420));
+            }
+        }
+
         [TestMethod]
         public void PassingOverNeverTranslatesAndReturningReusesCachedTranslation()
         {

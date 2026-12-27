@@ -26,8 +26,10 @@ namespace GI_Subtitles.Core.Overlay
 
         private readonly List<ActivityLogRow> _activityLog = new List<ActivityLogRow>();
         private DateTime? _hintExpiresAt;
-        private int _pendingVoiceLogIndex = -1;
-        private int _pendingExtraVoiceLogIndex = -1;
+        // Confirmations can share a playback generation while an earlier
+        // option is still downloading. Mark only the request that starts.
+        private readonly List<(VoicePlayRequest Request, ActivityLogRow Row)> _pendingVoiceLogs =
+            new List<(VoicePlayRequest, ActivityLogRow)>();
 
         public event EventHandler HintChanged;
 
@@ -170,23 +172,26 @@ namespace GI_Subtitles.Core.Overlay
 
         public void NoteVoicePlaybackStarted()
         {
-            NoteVoicePlaybackStarted(extraPath: _pendingVoiceLogIndex < 0);
+            if (_pendingVoiceLogs.Count != 0) NoteVoicePlaybackStarted(_pendingVoiceLogs[0].Request);
         }
 
         internal void NoteVoicePlaybackStarted(bool extraPath)
         {
-            int index = extraPath ? _pendingExtraVoiceLogIndex : _pendingVoiceLogIndex;
-            if (extraPath) _pendingExtraVoiceLogIndex = -1;
-            else _pendingVoiceLogIndex = -1;
-            if (index >= 0 && index < _activityLog.Count)
+            var pending = _pendingVoiceLogs.Find(item => item.Request.ExtraPath == extraPath);
+            if (pending.Request != null) NoteVoicePlaybackStarted(pending.Request);
+        }
+
+        internal void NoteVoicePlaybackStarted(VoicePlayRequest request)
+        {
+            int index = _pendingVoiceLogs.FindIndex(item => item.Request == request);
+            if (index < 0) return;
+            ActivityLogRow row = _pendingVoiceLogs[index].Row;
+            _pendingVoiceLogs.RemoveAt(index);
+            if (row.IncludeVoiceJob())
             {
-                ActivityLogRow row = _activityLog[index];
-                if (row.IncludeVoiceJob())
-                {
-                    ActivityLogChanged?.Invoke(
-                        this,
-                        new ActivityLogChangedEventArgs(null, row, removedCount: 0));
-                }
+                ActivityLogChanged?.Invoke(
+                    this,
+                    new ActivityLogChangedEventArgs(null, row, removedCount: 0));
             }
         }
 
@@ -474,9 +479,9 @@ namespace GI_Subtitles.Core.Overlay
             int removedCount = _activityLog.Count - MaxActivityLogRows;
             if (removedCount > 0)
             {
+                for (int i = 0; i < removedCount && _pendingVoiceLogs.Count != 0; i++)
+                    _pendingVoiceLogs.RemoveAll(item => item.Row == _activityLog[i]);
                 _activityLog.RemoveRange(0, removedCount);
-                _pendingVoiceLogIndex = Math.Max(-1, _pendingVoiceLogIndex - removedCount);
-                _pendingExtraVoiceLogIndex = Math.Max(-1, _pendingExtraVoiceLogIndex - removedCount);
             }
 
             ActivityLogChanged?.Invoke(
@@ -484,24 +489,15 @@ namespace GI_Subtitles.Core.Overlay
                 new ActivityLogChangedEventArgs(row, null, removedCount));
         }
 
-        private void RememberVoiceLogRow(bool extraPath = false)
+        private void RememberVoiceLogRow(VoicePlayRequest request)
         {
-            if (extraPath)
-            {
-                _pendingExtraVoiceLogIndex = _activityLog.Count - 1;
-                return;
-            }
-
             // A new primary line supersedes any extra speech that has not started.
-            _pendingExtraVoiceLogIndex = -1;
-            _pendingVoiceLogIndex = _activityLog.Count - 1;
+            if (!request.ExtraPath) ClearPendingVoiceLog();
+            if (_activityLog.Count != 0)
+                _pendingVoiceLogs.Add((request, _activityLog[_activityLog.Count - 1]));
         }
 
-        private void ClearPendingVoiceLog()
-        {
-            _pendingVoiceLogIndex = -1;
-            _pendingExtraVoiceLogIndex = -1;
-        }
+        private void ClearPendingVoiceLog() => _pendingVoiceLogs.Clear();
 
         private void ClearHint()
         {

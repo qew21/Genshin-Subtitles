@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using GI_Subtitles.Core.Overlay;
+using GI_Subtitles.Views;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace GI_Test
@@ -194,16 +195,96 @@ namespace GI_Test
         }
 
         [TestMethod]
+        [DataRow("甲", "Okay.")]
+        [DataRow("乙", "Right.")]
+        [DataRow("乙", "Okay.")]
+        public void NewLineWithSameTranslationSupersedesChoiceAndNoisyRepeatStaysSilent(
+            string speaker, string source)
+        {
+            var session = StartSession();
+            session.SetDialogueLanguages("EN", "CHS", "");
+            session.Beat(PairFrameSample.ChangedAndStable());
+            session.CompleteOcr(false, "好", "甲", "Right.", "Right.");
+            Assert.IsFalse(session.TakeVoicePlayRequest().ExtraPath);
+            int choice = session.ActivityLog.Count;
+            Assert.IsTrue(session.ConfirmDialogueButton("Choice", requestVoice: true));
+            Assert.IsTrue(session.TakeVoicePlayRequest().ExtraPath);
+
+            _now = _now.AddMilliseconds(session.EngineOcrIntervalMs);
+            session.Beat(PairFrameSample.ChangedAndStable());
+            session.CompleteOcr(false, "好", speaker, source, source);
+            var next = session.TakeVoicePlayRequest();
+            Assert.IsNotNull(next);
+            Assert.IsFalse(next.ExtraPath);
+            Assert.AreEqual(speaker, next.Header);
+            Assert.IsFalse(session.ActivityLog.Last().IsRepeat);
+            Assert.AreEqual(source, session.LatestDialogue.Original);
+            session.NoteVoicePlaybackStarted(extraPath: true);
+            Assert.IsFalse(session.ActivityLog[choice].Jobs.Contains(OperatorJob.Voice));
+
+            // A transient miss keeps the displayed line. Recovery must not interrupt
+            // speech again merely because the raw OCR text changed.
+            session.ApplyPairResult(0, false, ocrText: "partial", matchMiss: true);
+            session.ApplyPairResult(0, false, "好", speaker, "noisy", source);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            session.Beat(PairFrameSample.StableNoText());
+            session.ApplyPairResult(0, false, "好", speaker, source, source);
+            Assert.IsNotNull(session.TakeVoicePlayRequest());
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void ConsecutiveChoicesMarkOnlyTheRequestThatActuallyStarted(bool firstSucceeded)
+        {
+            var session = StartSession();
+            var queue = new MainWindow.SubtitleAudioQueue();
+            MainWindow.VoiceAudioSource Confirm(string content)
+            {
+                Assert.IsTrue(session.ConfirmDialogueButton(content, requestVoice: true));
+                return new MainWindow.VoiceAudioSource
+                {
+                    RequestLabel = "dialogue-option", LogRequest = session.TakeVoicePlayRequest()
+                };
+            }
+
+            Assert.IsTrue(queue.Schedule(Confirm("First")));
+            var first = queue.Take();
+            var firstRow = session.ActivityLog.Last();
+            // The next two clicks happen before the first download finishes.
+            Assert.IsFalse(queue.Schedule(Confirm("Replaced")));
+            var skippedRow = session.ActivityLog.Last();
+            Assert.IsFalse(queue.Schedule(Confirm("Last")));
+            var lastRow = session.ActivityLog.Last();
+            if (firstSucceeded)
+            {
+                session.NoteVoicePlaybackStarted(first.LogRequest);
+                session.NoteVoicePlaybackStarted(first.LogRequest); // normal-speed retry
+            }
+            Assert.AreEqual(firstSucceeded, firstRow.Jobs.Contains(OperatorJob.Voice));
+            Assert.IsFalse(skippedRow.Jobs.Contains(OperatorJob.Voice));
+            Assert.IsFalse(lastRow.Jobs.Contains(OperatorJob.Voice));
+
+            var last = queue.Take();
+            session.NoteVoicePlaybackStarted(last.LogRequest);
+            Assert.AreEqual(firstSucceeded, firstRow.Jobs.Contains(OperatorJob.Voice));
+            Assert.IsFalse(skippedRow.Jobs.Contains(OperatorJob.Voice));
+            Assert.IsTrue(lastRow.Jobs.Contains(OperatorJob.Voice));
+        }
+
+        [TestMethod]
         public void NewSubtitleCancelsPendingChoiceVoiceLogWithoutHidingItsTranslation()
         {
             var session = StartSession();
             int choice = session.ActivityLog.Count;
             Assert.IsTrue(session.ConfirmDialogueButton("Choice", requestVoice: true));
-            Assert.IsTrue(session.TakeVoicePlayRequest().ExtraPath);
+            var cancelled = session.TakeVoicePlayRequest();
+            Assert.IsTrue(cancelled.ExtraPath);
             int subtitle = session.ActivityLog.Count;
             session.Beat(PairFrameSample.ChangedAndStable());
             session.CompleteOcr(false, content: "New line", ocrText: "New line");
             Assert.IsFalse(session.TakeVoicePlayRequest().ExtraPath);
+            session.NoteVoicePlaybackStarted(cancelled);
             session.NoteVoicePlaybackStarted(extraPath: true);
             session.NoteVoicePlaybackStarted(extraPath: false);
             Assert.IsFalse(session.ActivityLog[choice].Jobs.Contains(OperatorJob.Voice));

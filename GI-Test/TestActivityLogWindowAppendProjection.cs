@@ -77,7 +77,11 @@ namespace GI_Test
             {
                 EnsureApplication();
                 LiveOverlaySession session = CreateSession();
-                AppendPipelineRow(session, index: 0, isRepeat: false);
+                session.SetCapture(0, new OverlayRect(10, 80, 200, 30));
+                session.SetDisplay(0, new OverlayRect(20, 40, 250, 35));
+                session.ApplyPairResult(0, false, "translation", ocrText: "ocr", original: "original", force: true);
+                var request = session.TakeVoicePlayRequest();
+                Assert.IsNotNull(request);
 
                 ActivityLogWindow window = OpenWindow(session);
                 try
@@ -103,12 +107,7 @@ namespace GI_Test
                     {
                         // Session mutates the already-consumed row, then notifies —
                         // the same signal as an append, but Consume returns nothing.
-                        FieldInfo pending = typeof(LiveOverlaySession).GetField(
-                            "_pendingVoiceLogIndex",
-                            BindingFlags.Instance | BindingFlags.NonPublic);
-                        Assert.IsNotNull(pending);
-                        pending.SetValue(session, 0);
-                        session.NoteVoicePlaybackStarted();
+                        session.NoteVoicePlaybackStarted(request);
                         Pump(window.Dispatcher);
 
                         Assert.AreNotEqual(jobBefore, rows[0].Job,

@@ -102,7 +102,9 @@ namespace GI_Subtitles.Services.OCR
                 if (Math.Min(_inkCount, count) < required) return false;
                 using var common = new Mat();
                 Cv2.BitwiseAnd(mask, _ink, common);
-                if (Cv2.CountNonZero(common) >= required) return true;
+                int overlap = Cv2.CountNonZero(common);
+                if (overlap >= required)
+                    return SameLocalStrokes(mask, _ink, _inkCount + count - 2 * overlap);
                 if (!allowShift) return false;
 
                 // Downsampling and highlight animations can shift a whole row by one
@@ -115,9 +117,36 @@ namespace GI_Subtitles.Services.OCR
                     using var a = new Mat(mask, new Rect(Math.Max(0, dx), Math.Max(0, dy), w, h));
                     using var b = new Mat(_ink, new Rect(Math.Max(0, -dx), Math.Max(0, -dy), w, h));
                     Cv2.BitwiseAnd(a, b, common);
-                    if (Cv2.CountNonZero(common) >= required) return true;
+                    overlap = Cv2.CountNonZero(common);
+                    if (overlap >= required && SameLocalStrokes(a, b, _inkCount + count - 2 * overlap))
+                        return true;
                 }
                 return false;
+            }
+
+            // A single changed digit can leave the whole row almost identical.
+            // Ignore one-pixel edge jitter in either direction, then look for a
+            // cluster of new or missing strokes in a sliding glyph-sized window.
+            private static bool SameLocalStrokes(Mat a, Mat b, int differences)
+            {
+                int side = Math.Max(6, a.Height / 4);
+                if (differences <= side) return true;
+
+                using var nearA = new Mat();
+                using var nearB = new Mat();
+                using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(3, 3));
+                Cv2.Dilate(a, nearA, kernel);
+                Cv2.Dilate(b, nearB, kernel);
+                Cv2.BitwiseAnd(nearA, nearB, nearA);
+                Cv2.BitwiseOr(a, b, nearB);
+                Cv2.Subtract(nearB, nearA, nearB);
+                if (Cv2.CountNonZero(nearB) <= side) return true;
+
+                // More than one full stroke rules out a lone moving panel edge.
+                Cv2.BoxFilter(nearB, nearA, MatType.CV_32FC1, new Size(side, side),
+                    normalize: false, borderType: BorderTypes.Constant);
+                Cv2.MinMaxLoc(nearA, out double _, out double peak);
+                return peak <= 255 * side;
             }
 
             public void Dispose()

@@ -194,8 +194,6 @@ namespace GI_Subtitles.Views
 
         string ocrText = "";
         private NotifyIcon notifyIcon;
-        string lastHeader = null;
-        string lastContent = null;
         public System.Windows.Threading.DispatcherTimer OCRTimer = new System.Windows.Threading.DispatcherTimer();
         public System.Windows.Threading.DispatcherTimer UITimer = new System.Windows.Threading.DispatcherTimer();
         readonly bool debug = Config.Get<bool>("Debug", false);
@@ -338,7 +336,6 @@ namespace GI_Subtitles.Views
         private double _voicePlaybackSpeed = NormalizePlaybackSpeed(Config.Get<double>("VoicePlaybackSpeed", 1.0));
         private const int AudioTempCleanupThreshold = 60;
         private const int AudioTempFilesToKeep = 10;
-        private bool _forceVoiceReplayRequested = false;
         private bool _forceRefreshPending = false;
         private readonly DispatcherTimer _forceRefreshDebounceTimer = new DispatcherTimer
         {
@@ -362,7 +359,7 @@ namespace GI_Subtitles.Views
             public string LocalFilePath { get; set; }
             public bool ResolveLocalFile { get; set; }
             public string RemoteUrl { get; set; }
-            public bool LogActivity { get; set; }
+            public VoicePlayRequest LogRequest { get; set; }
             public Action<bool, string> Completion { get; set; }
             public string RequestLabel { get; set; }
             public string AudioKey { get; set; }
@@ -1918,7 +1915,7 @@ namespace GI_Subtitles.Views
                 }
 
                 ApplyPairOverlay();
-                MaybePlayPairVoice(null, string.Empty, string.Empty);
+                MaybePlayPairVoice(null);
             }
             catch (Exception ex)
             {
@@ -4709,7 +4706,6 @@ namespace GI_Subtitles.Views
                     {
                         CommitPairOcrBaseline(appliedPair);
                     }
-                    _forceVoiceReplayRequested = !matchMiss;
                     _overlaySession.ApplyPairResult(
                         appliedPair,
                         miss: false,
@@ -4720,7 +4716,7 @@ namespace GI_Subtitles.Views
                         matchMiss,
                         force: true);
                     ApplyPairOverlay();
-                    MaybePlayPairVoice(key, content, header);
+                    MaybePlayPairVoice(key, forceVoiceReplay: !matchMiss);
                     _overlaySession.Refresh(hasCaptureRegion: true, foundText: true);
                 }
                 else
@@ -4750,7 +4746,7 @@ namespace GI_Subtitles.Views
                     original,
                     matchMiss);
                 ApplyPairOverlay();
-                MaybePlayPairVoice(key, content, header);
+                MaybePlayPairVoice(key);
                 return;
             }
 
@@ -4813,7 +4809,7 @@ namespace GI_Subtitles.Views
                 DiscardPairOcrBaseline(pairIndex.Value);
             }
             ApplyPairOverlay();
-            MaybePlayPairVoice(key, content, header);
+            MaybePlayPairVoice(key);
         }
 
         internal static bool CanApplySubtitleMatch(
@@ -4954,7 +4950,7 @@ namespace GI_Subtitles.Views
             return header + "\n" + content;
         }
 
-        private void MaybePlayPairVoice(string key, string content, string header, bool confirmedChoice = false)
+        private void MaybePlayPairVoice(string key, bool confirmedChoice = false, bool forceVoiceReplay = false)
         {
             VoicePlayRequest request = _overlaySession.TakeVoicePlayRequest();
             if (request == null)
@@ -4971,19 +4967,14 @@ namespace GI_Subtitles.Views
                 }
 
                 string extraAudioKey = VoiceContentHelper.CalculateMd5Hash(key);
-                PlayDialogueOptionAudio(extraAudioKey, logActivity: true, confirmedChoice: confirmedChoice);
+                PlayDialogueOptionAudio(extraAudioKey, request, confirmedChoice);
                 return;
             }
 
-            bool forceVoiceReplay = _forceVoiceReplayRequested;
-            bool contentChanged = forceVoiceReplay || content != lastContent;
-
-            lastHeader = header;
-            lastContent = content;
-            _forceVoiceReplayRequested = false;
-
-            if (contentChanged) _choices.NoteSubtitleChanged(Environment.TickCount);
-            if (!contentChanged || !Config.Get<bool>("PlayVoice", false))
+            // The session already folds repeated source lines. Every new primary
+            // request takes priority over a choice, even with the same translation.
+            _choices.NoteSubtitleChanged(Environment.TickCount);
+            if (!Config.Get<bool>("PlayVoice", false))
             {
                 _overlaySession.NoteVoicePlaybackEnded();
                 return;
@@ -4997,7 +4988,7 @@ namespace GI_Subtitles.Views
             }
 
             string audioKey = VoiceContentHelper.CalculateMd5Hash(key);
-            PlayMainAudio(audioKey, logActivity: true);
+            PlayMainAudio(audioKey, request);
             if (!AudioList.ContainsKey(key))
             {
                 AudioList[key] = true;
@@ -7182,7 +7173,7 @@ namespace GI_Subtitles.Views
 
         private VoiceAudioSource CreateVoiceAudioSource(
             string audioKey,
-            bool logActivity = false,
+            VoicePlayRequest logRequest = null,
             Action<bool, string> completion = null,
             string requestLabel = null)
         {
@@ -7190,18 +7181,18 @@ namespace GI_Subtitles.Views
             {
                 ResolveLocalFile = _overlaySession.AllowsGenshinLocalVoice,
                 RemoteUrl = $"{server}?md5={audioKey}&token={token}",
-                LogActivity = logActivity,
+                LogRequest = logRequest,
                 Completion = completion,
                 RequestLabel = requestLabel ?? "voice",
                 AudioKey = audioKey
             };
         }
 
-        private void PlayDialogueOptionAudio(string audioKey, bool logActivity, bool confirmedChoice)
+        private void PlayDialogueOptionAudio(string audioKey, VoicePlayRequest logRequest, bool confirmedChoice)
         {
             VoiceAudioSource source = CreateVoiceAudioSource(
                 audioKey,
-                logActivity,
+                logRequest,
                 requestLabel: confirmedChoice ? "dialogue-option" : "dark-screen");
             int generation;
             lock (_audioPlaybackQueueLock)
@@ -7214,13 +7205,13 @@ namespace GI_Subtitles.Views
 
         private void PlayMainAudio(
             string audioKey,
-            bool logActivity = false,
+            VoicePlayRequest logRequest = null,
             Action<bool, string> completion = null,
             string requestLabel = null)
         {
             VoiceAudioSource source = CreateVoiceAudioSource(
                 audioKey,
-                logActivity,
+                logRequest,
                 completion,
                 requestLabel ?? "subtitle");
             int generation;
@@ -7295,13 +7286,13 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void NoteVoicePlaybackStartedOnUi(int generation, string requestLabel)
+        private void NoteVoicePlaybackStartedOnUi(int generation, VoicePlayRequest request)
         {
             Action update = () =>
             {
                 if (IsAudioGenerationCurrent(generation))
                 {
-                    _overlaySession.NoteVoicePlaybackStarted(requestLabel == "dialogue-option" || requestLabel == "dark-screen");
+                    _overlaySession.NoteVoicePlaybackStarted(request);
                 }
             };
 
@@ -7321,7 +7312,7 @@ namespace GI_Subtitles.Views
             string filePath,
             int generation,
             bool allowTempoProcessing = true,
-            bool logActivity = false,
+            VoicePlayRequest logRequest = null,
             string requestLabel = "voice")
         {
             DisposeCurrentAudioPlayback();
@@ -7363,7 +7354,7 @@ namespace GI_Subtitles.Views
                         filePath,
                         generation,
                         usingSoundTouch,
-                        logActivity,
+                        logRequest,
                         requestLabel);
                 };
                 waveOut.PlaybackStopped += _playbackStoppedHandler;
@@ -7383,9 +7374,9 @@ namespace GI_Subtitles.Views
                         $"{mediaReader.WaveFormat.Channels}ch/{mediaReader.WaveFormat.BitsPerSample}bit, " +
                         $"tempoProcessing={usingSoundTouch}");
                 }
-                if (logActivity)
+                if (logRequest != null)
                 {
-                    NoteVoicePlaybackStartedOnUi(generation, requestLabel);
+                    NoteVoicePlaybackStartedOnUi(generation, logRequest);
                 }
                 return true;
             }
@@ -7408,7 +7399,7 @@ namespace GI_Subtitles.Views
                     filePath,
                     generation,
                     allowTempoProcessing: false,
-                    logActivity: logActivity,
+                    logRequest: logRequest,
                     requestLabel: requestLabel);
             }
             catch (Exception ex)
@@ -7429,7 +7420,7 @@ namespace GI_Subtitles.Views
             string filePath,
             int generation,
             bool usingSoundTouch,
-            bool logActivity,
+            VoicePlayRequest logRequest,
             string requestLabel)
         {
             try
@@ -7454,7 +7445,7 @@ namespace GI_Subtitles.Views
                             filePath,
                             generation,
                             allowTempoProcessing: false,
-                            logActivity: logActivity,
+                            logRequest: logRequest,
                             requestLabel: requestLabel,
                             expectedPlayer: stoppedPlayer).ConfigureAwait(false);
                         return;
@@ -7531,7 +7522,7 @@ namespace GI_Subtitles.Views
                             started = await StartAudioPlaybackAsync(
                                 source.LocalFilePath,
                                 generation,
-                                logActivity: source.LogActivity,
+                                logRequest: source.LogRequest,
                                 requestLabel: source.RequestLabel).ConfigureAwait(false);
                         }
                         catch (Exception ex)
@@ -7596,7 +7587,7 @@ namespace GI_Subtitles.Views
                     bool started = await StartAudioPlaybackAsync(
                         tempFile,
                         generation,
-                        logActivity: source.LogActivity,
+                        logRequest: source.LogRequest,
                         requestLabel: source.RequestLabel).ConfigureAwait(false);
                     if (!started)
                     {
@@ -7641,7 +7632,7 @@ namespace GI_Subtitles.Views
             string filePath,
             int generation,
             bool allowTempoProcessing = true,
-            bool logActivity = false,
+            VoicePlayRequest logRequest = null,
             string requestLabel = "subtitle",
             IWavePlayer expectedPlayer = null)
         {
@@ -7659,7 +7650,7 @@ namespace GI_Subtitles.Views
                         filePath,
                         generation,
                         allowTempoProcessing,
-                        logActivity,
+                        logRequest,
                         requestLabel);
                 }
             });

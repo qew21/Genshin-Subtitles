@@ -35,7 +35,9 @@ namespace GI_Subtitles.Core.Overlay
         private readonly List<string> _headers = new List<string>();
         private readonly List<string> _contents = new List<string>();
         private readonly List<int> _recognitionOrders = new List<int>();
+        // A transient OCR miss changes the log result but leaves the previous subtitle on screen.
         private readonly List<PairRecognitionResult> _lastResults = new List<PairRecognitionResult>();
+        private readonly List<PairRecognitionResult> _displayedResults = new List<PairRecognitionResult>();
         private readonly List<DateTime?> _pairLastAppliedAt = new List<DateTime?>();
         private readonly List<int> _pairGenerations = new List<int>();
         private readonly List<int> _ocrQueue = new List<int>();
@@ -1070,10 +1072,10 @@ namespace GI_Subtitles.Core.Overlay
                 ocrText,
                 original,
                 matchMiss,
-                IsRepeatResult(busy, miss, matchMiss, header, content, ocrText));
+                IsRepeatResult(busy, miss, matchMiss, header, content, ocrText, original));
             if (busy == DarkScreenOcrSlot)
             {
-                ApplyDarkScreenResult(miss, matchMiss, header, content, ocrText);
+                ApplyDarkScreenResult(miss, matchMiss, header, content, ocrText, original);
                 return;
             }
 
@@ -1086,7 +1088,8 @@ namespace GI_Subtitles.Core.Overlay
                         matchMiss,
                         header,
                         content,
-                        ocrText);
+                        ocrText,
+                        original);
                 }
 
                 ReleaseBusySlot();
@@ -1125,12 +1128,11 @@ namespace GI_Subtitles.Core.Overlay
                     isRepeat: false);
             }
 
-            PairRecognitionResult result = PairRecognitionResult.From(miss, matchMiss, header, content, ocrText);
-            bool folded = !force && result.SameAs(_lastResults[pairIndex]);
+            PairRecognitionResult result = PairRecognitionResult.From(miss, matchMiss, header, content, ocrText, original);
+            bool folded = !force && result.SameAs(_displayedResults[pairIndex]);
             if (!(miss && force))
             {
-                // A forced miss keeps the current subtitle and writes no recognition row,
-                // so the pair's last result stays the one the display still shows.
+                // A forced detection miss writes no recognition row.
                 _lastResults[pairIndex] = result;
             }
 
@@ -1139,6 +1141,7 @@ namespace GI_Subtitles.Core.Overlay
                 // A match miss has no subtitle to apply: a partial line mid-typewriter
                 // cannot match yet, so the display keeps what it shows until the region
                 // goes empty-stable or a new match lands.
+                _displayedResults[pairIndex] = result;
                 _headers[pairIndex] = header ?? string.Empty;
                 _contents[pairIndex] = content ?? string.Empty;
                 _recognitionSequence++;
@@ -1163,18 +1166,19 @@ namespace GI_Subtitles.Core.Overlay
             bool matchMiss,
             string header,
             string content,
-            string ocrText)
+            string ocrText,
+            string original)
         {
             if (pairIndex == DarkScreenOcrSlot)
             {
                 return PairRecognitionResult
-                    .From(miss, matchMiss, header, content, ocrText)
+                    .From(miss, matchMiss, header, content, ocrText, original)
                     .SameAs(_lastDarkScreenResult);
             }
 
             if (pairIndex == DialogueOptionsOcrSlot)
             {
-                return DialogueOptionsRecognitionResult(miss, matchMiss, header, content, ocrText)
+                return DialogueOptionsRecognitionResult(miss, matchMiss, header, content, ocrText, original)
                     .SameAs(_lastDialogueOptionsResult);
             }
 
@@ -1184,28 +1188,28 @@ namespace GI_Subtitles.Core.Overlay
             }
 
             return PairRecognitionResult
-                .From(miss, matchMiss, header, content, ocrText)
+                .From(miss, matchMiss, header, content, ocrText, original)
                 .SameAs(_lastResults[pairIndex]);
         }
 
-        // Dialogue-options OCR often concludes the option-list text with no pack match
-        // (ocrText only). MatchedText identity is header+content, so key those runs by OCR text.
+        // Without a pack match only the OCR text can identify the option.
         private static PairRecognitionResult DialogueOptionsRecognitionResult(
             bool miss,
             bool matchMiss,
             string header,
             string content,
-            string ocrText)
+            string ocrText,
+            string original)
         {
             if (!miss
                 && !matchMiss
                 && string.IsNullOrEmpty(header)
                 && string.IsNullOrEmpty(content))
             {
-                return PairRecognitionResult.From(false, true, null, null, ocrText);
+                return PairRecognitionResult.From(false, true, null, null, ocrText, null);
             }
 
-            return PairRecognitionResult.From(miss, matchMiss, header, content, ocrText);
+            return PairRecognitionResult.From(miss, matchMiss, header, content, ocrText, original);
         }
 
         public int EngineOcrIntervalMs
@@ -1629,6 +1633,7 @@ namespace GI_Subtitles.Core.Overlay
                 _contents.RemoveAt(index);
                 _recognitionOrders.RemoveAt(index);
                 _lastResults.RemoveAt(index);
+                _displayedResults.RemoveAt(index);
                 _pairLastAppliedAt.RemoveAt(index);
                 _pairGenerations.RemoveAt(index);
             }
@@ -1668,7 +1673,7 @@ namespace GI_Subtitles.Core.Overlay
                 _headers[pairIndex],
                 _contents[pairIndex],
                 VoicePlaybackToken);
-            RememberVoiceLogRow();
+            RememberVoiceLogRow(_pendingVoicePlay);
         }
 
         private void SyncPairRuntime()
@@ -1679,6 +1684,7 @@ namespace GI_Subtitles.Core.Overlay
                 _contents.Add(string.Empty);
                 _recognitionOrders.Add(0);
                 _lastResults.Add(null);
+                _displayedResults.Add(null);
                 _pairLastAppliedAt.Add(null);
                 _pairGenerations.Add(0);
             }
@@ -1690,6 +1696,7 @@ namespace GI_Subtitles.Core.Overlay
                 _contents.RemoveRange(_pairs.Count, extra);
                 _recognitionOrders.RemoveRange(_pairs.Count, extra);
                 _lastResults.RemoveRange(_pairs.Count, extra);
+                _displayedResults.RemoveRange(_pairs.Count, extra);
                 _pairLastAppliedAt.RemoveRange(_pairs.Count, extra);
                 _pairGenerations.RemoveRange(_pairs.Count, extra);
             }
@@ -1818,14 +1825,16 @@ namespace GI_Subtitles.Core.Overlay
             bool matchMiss,
             string header,
             string content,
-            string ocrText)
+            string ocrText,
+            string original)
         {
             PairRecognitionResult result = PairRecognitionResult.From(
                 miss,
                 matchMiss,
                 header,
                 content,
-                ocrText);
+                ocrText,
+                original);
             // Dark-screen still re-applies same matched text (voice may replay after the
             // previous line ends); only a different recognition result is "newly applied"
             // for the idle clock, matching region-pair result fold.
@@ -1899,6 +1908,7 @@ namespace GI_Subtitles.Core.Overlay
             _headers[pairIndex] = string.Empty;
             _contents[pairIndex] = string.Empty;
             _lastResults[pairIndex] = null;
+            _displayedResults[pairIndex] = null;
             if (pairIndex < _pairLastAppliedAt.Count)
             {
                 _pairLastAppliedAt[pairIndex] = null;
@@ -1980,7 +1990,7 @@ namespace GI_Subtitles.Core.Overlay
             VoicePlaybackToken++;
             VoicePlaybackActive = true;
             _pendingVoicePlay = new VoicePlayRequest(0, header, content, VoicePlaybackToken, extraPath: true);
-            RememberVoiceLogRow(extraPath: true);
+            RememberVoiceLogRow(_pendingVoicePlay);
             return true;
         }
 
@@ -2278,11 +2288,15 @@ namespace GI_Subtitles.Core.Overlay
         {
             private readonly PairResultKind _kind;
             private readonly string _identity;
+            private readonly string _header;
+            private readonly string _original;
 
-            private PairRecognitionResult(PairResultKind kind, string identity)
+            private PairRecognitionResult(PairResultKind kind, string identity, string header = null, string original = null)
             {
                 _kind = kind;
                 _identity = identity ?? string.Empty;
+                _header = header ?? string.Empty;
+                _original = original ?? string.Empty;
             }
 
             public static PairRecognitionResult From(
@@ -2290,7 +2304,8 @@ namespace GI_Subtitles.Core.Overlay
                 bool matchMiss,
                 string header,
                 string content,
-                string ocrText)
+                string ocrText,
+                string original)
             {
                 if (miss)
                 {
@@ -2302,9 +2317,9 @@ namespace GI_Subtitles.Core.Overlay
                     return new PairRecognitionResult(PairResultKind.UnmatchedText, ocrText);
                 }
 
-                return new PairRecognitionResult(
-                    PairResultKind.MatchedText,
-                    (header ?? string.Empty) + "\n" + (content ?? string.Empty));
+                // Matched source text is stable across OCR noise and distinguishes
+                // two lines (or speakers) translated to the same short phrase.
+                return new PairRecognitionResult(PairResultKind.MatchedText, content, header, original);
             }
 
             public bool SameAs(PairRecognitionResult other)
@@ -2315,6 +2330,8 @@ namespace GI_Subtitles.Core.Overlay
                 }
 
                 return _kind == other._kind
+                    && _header == other._header
+                    && _original == other._original
                     && string.Equals(_identity, other._identity, StringComparison.Ordinal);
             }
         }

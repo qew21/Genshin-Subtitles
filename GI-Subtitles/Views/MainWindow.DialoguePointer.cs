@@ -282,7 +282,7 @@ namespace GI_Subtitles.Views
                 Logger.Log.Debug($"[DialogueOptions] game={_choiceGame} confirmed voice={voice}");
                 _choices.Dispose();
                 if (_overlaySession.ConfirmDialogueButton(content, voice, original: key))
-                    MaybePlayPairVoice(key, content, string.Empty, confirmedChoice: true);
+                    MaybePlayPairVoice(key, confirmedChoice: true);
                 ApplyPairOverlay();
                 return;
             }
