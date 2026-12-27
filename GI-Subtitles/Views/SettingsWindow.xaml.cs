@@ -40,6 +40,7 @@ using Microsoft.Win32;
 using GI_Subtitles.Core.Config;
 using GI_Subtitles.Core.Input;
 using GI_Subtitles.Core.Overlay;
+using GI_Subtitles.Core.Storage;
 using GI_Subtitles.Core.UI;
 using GI_Subtitles.Models;
 using GI_Subtitles.Services.Translation;
@@ -302,10 +303,6 @@ namespace GI_Subtitles.Views
             if (contentDict.Count > 100)
             {
                 Status.Content = $"Loaded {contentDict.Count} key-values";
-            }
-            if (!Directory.Exists(Path.Combine(dataDir, Game)))
-            {
-                Directory.CreateDirectory(Path.Combine(dataDir, Game));
             }
             notifyIcon = notify;
             DataContext = this;
@@ -869,46 +866,17 @@ namespace GI_Subtitles.Views
 
         private void LoadSupportedGames()
         {
-            string gamesListPath = Path.Combine(dataDir, "Games.json");
-            bool newList = !File.Exists(gamesListPath);
-            if (!newList)
+            try
             {
-                try
-                {
-                    var saved = JsonConvert.DeserializeObject<List<GameMetadata>>(File.ReadAllText(gamesListPath));
-                    if (saved == null || saved.Count == 0 || saved.Any(g => string.IsNullOrWhiteSpace(g?.Name)))
-                        throw new InvalidDataException("Expected a nonempty list of named games.");
-                    _supportedGames = saved;
-                }
-                catch (Exception ex) when (ex is JsonException || ex is IOException ||
-                                           ex is InvalidDataException || ex is UnauthorizedAccessException)
-                {
-                    string error = $"Cannot load {gamesListPath}. Correct the file and reopen settings. {ex.Message}";
-                    Logger.Log.Error(error);
-                    System.Windows.MessageBox.Show(error);
-                    GameSelector.IsEnabled = false;
-                    return;
-                }
+                _supportedGames = GameCatalog.Load(dataDir);
             }
-            else
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
             {
-                // Default games with internal ID and display metadata
-                _supportedGames = new List<GameMetadata>
-                {
-                    new GameMetadata { Name = "Genshin", DisplayNames = new Dictionary<string, string>{{"zh-CN","原神"},{"en-US","Genshin Impact"},{"ja-JP","原神"}} },
-                    new GameMetadata { Name = "StarRail", DisplayNames = new Dictionary<string, string>{{"zh-CN","崩坏：星穹铁道"},{"en-US","Honkai: Star Rail"},{"ja-JP","崩壊：スターレイル"}} },
-                    new GameMetadata { Name = "Zenless", DisplayNames = new Dictionary<string, string>{{"zh-CN","绝区零"},{"en-US","Zenless Zone Zero"},{"ja-JP","ゼンレスゾーンゼロ"}} },
-                    new GameMetadata { Name = "Wuthering", DisplayNames = new Dictionary<string, string>{{"zh-CN","鸣潮"},{"en-US","Wuthering Waves"},{"ja-JP","鳴潮"}} },
-                    new GameMetadata { Name = "Endfield", DisplayNames = new Dictionary<string, string>{{"zh-CN","明日方舟：终末地"},{"en-US","Arknights: Endfield"},{"ja-JP","アークナイツ：エンドフィール"}} },
-                    new GameMetadata { Name = "BH3", DisplayNames = new Dictionary<string, string>{{"zh-CN","崩坏3"},{"en-US","Honkai Impact 3rd"},{"ja-JP","崩壊3rd"}} }
-                };
-            }
-
-            // Merge at runtime so existing user-edited Games.json files stay intact.
-            StoryTextMapSource.AddMissingGames(_supportedGames);
-            if (newList)
-            {
-                File.WriteAllText(gamesListPath, JsonConvert.SerializeObject(_supportedGames, Formatting.Indented));
+                string error = $"Cannot load {Path.Combine(dataDir, "Games.json")}. Correct the file and reopen settings. {ex.Message}";
+                Logger.Log.Error(error);
+                System.Windows.MessageBox.Show(error);
+                GameSelector.IsEnabled = StorageButton.IsEnabled = TextSearchButton.IsEnabled = false;
+                return;
             }
 
             // Current UI culture tag (zh-CN, en-US, ja-JP)
@@ -1351,6 +1319,11 @@ namespace GI_Subtitles.Views
             {
                 if (Game != newValue)
                 {
+                    if (!TryPrepareGame(newValue))
+                    {
+                        comboBox.SelectedValue = Game;
+                        return;
+                    }
                     var selectedOutputNames = OutputSelector.SelectedItems.Cast<string>().ToList();
                     bool unavailable = !IsLanguageSelectableForGame(newValue, InputLanguage) ||
                         selectedOutputNames.Any(name => !IsLanguageSelectableForGame(newValue, OutputLanguages[name]));
@@ -1361,11 +1334,6 @@ namespace GI_Subtitles.Views
                     if (unavailable)
                     {
                         ShowUnavailableLanguage(Game);
-                    }
-
-                    if (!Directory.Exists(Path.Combine(dataDir, Game)))
-                    {
-                        Directory.CreateDirectory(Path.Combine(dataDir, Game));
                     }
 
                     if (_currentGameConfig != null && !string.IsNullOrEmpty(_currentGameConfig.Warning))
@@ -1511,6 +1479,15 @@ namespace GI_Subtitles.Views
                 });
 
                 string game = Game;
+                if (!await Dispatcher.InvokeAsync(() => TryPrepareGame(game)))
+                {
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        Status.Content = string.Format((string)FindResource("Storage_UnavailableFolder"), Path.Combine(dataDir, game));
+                        OutputConfirmButton.IsEnabled = true;
+                    });
+                    return;
+                }
                 string inputLanguage = InputLanguage;
                 string outputLanguage = OutputLanguage;
                 string outputLanguage2 = OutputLanguage2;
@@ -1605,6 +1582,18 @@ namespace GI_Subtitles.Views
                 }
 
                 await System.Windows.Application.Current.Dispatcher.InvokeAsync(DisplayLocalFileDates);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                // A pack can be locked or become unavailable after the initial
+                // check. Make Apply retryable even when loading began on startup.
+                Logger.Log.Error(ex);
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    _readyMatchGame = null;
+                    OutputConfirmButton.IsEnabled = true;
+                    Status.Content = string.Format((string)FindResource("Storage_Error"), ex.Message);
+                });
             }
             finally
             {
@@ -1845,6 +1834,31 @@ namespace GI_Subtitles.Views
 
         private async void DownloadButton_Click(object sender, RoutedEventArgs e)
         {
+            if (!DownloadButton.IsEnabled || !TryPrepareGame(Game)) return;
+            bool allowApply = OutputConfirmButton.IsEnabled;
+            bool allowGame = GameSelector.IsEnabled;
+            DownloadButton.IsEnabled = GameSelector.IsEnabled = InputSelector.IsEnabled =
+                OutputSelector.IsEnabled = OutputConfirmButton.IsEnabled = false;
+            try
+            {
+                using (GameDataStorage.Current.HoldForDownload(Game))
+                    await DownloadSelectionAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                System.Windows.MessageBox.Show(this, ex.Message, (string)FindResource("Storage_Title"));
+            }
+            finally
+            {
+                DownloadButton.IsEnabled = InputSelector.IsEnabled = OutputSelector.IsEnabled = true;
+                GameSelector.IsEnabled = allowGame;
+                OutputConfirmButton.IsEnabled = allowApply || OutputConfirmButton.IsEnabled;
+            }
+        }
+
+        private async Task DownloadSelectionAsync()
+        {
             string inputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}.json";
             string outputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage}.json";
 
@@ -1890,6 +1904,7 @@ namespace GI_Subtitles.Views
 
         private async void OutputConfirmButton_Click(object sender, RoutedEventArgs e)
         {
+            if (!TryPrepareGame(Game)) return;
             // Commit the pending game, input language and output languages in
             // one operation. Selection changes never load data on their own.
             if (!IsLanguageSelectableForGame(Game, InputLanguage))
@@ -1941,11 +1956,8 @@ namespace GI_Subtitles.Views
             DisplayLocalFileDates();
             UpdateDefaultDownloadSelections();
 
-            // Reload data with new output configuration
-            await CheckDataAsync(true);
-
-            // Disable button until next selection change
             OutputConfirmButton.IsEnabled = false;
+            await CheckDataAsync(true);
         }
 
         private async Task<bool> DownloadFileAsync(string url, string fileName, string gameName, string language,
@@ -2003,6 +2015,7 @@ namespace GI_Subtitles.Views
             {
                 try
                 {
+                    GameDataStorage.Current.ValidateGame(gameName);
                     if (useTextMapCatalog)
                     {
                         await DownloadAndMergeCatalogTextMapsAsync(
@@ -2011,7 +2024,8 @@ namespace GI_Subtitles.Views
                     else if (gameName == "SilverPalace" && SilverPalaceTextMapSource.IsBuiltIn(uri, language))
                     {
                         var progress = new Progress<string>(message => Status.Content = message);
-                        await silverSource.DownloadAsync(client, language, tmpUpdateFile, progress);
+                        await silverSource.DownloadAsync(client, language, tmpUpdateFile, progress,
+                            () => GameDataStorage.Current.ValidateGame(gameName));
                     }
                     else if (gameName == "SilverPalace" || gameName == "AzurPromilia")
                     {
@@ -2061,6 +2075,7 @@ namespace GI_Subtitles.Views
                         }
                     }
 
+                    GameDataStorage.Current.ValidateGame(gameName);
                     if (!File.Exists(tmpUpdateFile) || new FileInfo(tmpUpdateFile).Length == 0)
                     {
                         throw new InvalidDataException(
@@ -2072,12 +2087,10 @@ namespace GI_Subtitles.Views
                         if (useTextMapCatalog &&
                             !string.IsNullOrEmpty(tmpMediumFile) && File.Exists(tmpMediumFile))
                         {
-                            if (File.Exists(mediumFilePath)) File.Delete(mediumFilePath);
-                            File.Move(tmpMediumFile, mediumFilePath);
+                            PublishDownload(tmpMediumFile, mediumFilePath);
                         }
 
-                        if (File.Exists(fullPath)) File.Delete(fullPath);
-                        File.Move(tmpUpdateFile, fullPath);
+                        PublishDownload(tmpUpdateFile, fullPath);
 
                         if (gameName == "Genshin")
                         {
@@ -2202,11 +2215,18 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private static void TryDeleteDownloadFile(string filePath)
+        private static void PublishDownload(string temporary, string destination)
+        {
+            if (File.Exists(destination)) File.Replace(temporary, destination, null);
+            else File.Move(temporary, destination);
+        }
+
+        private void TryDeleteDownloadFile(string filePath)
         {
             if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return;
             try
             {
+                GameDataStorage.Current.ValidateGame(Game);
                 File.Delete(filePath);
             }
             catch (Exception ex)
@@ -2393,6 +2413,7 @@ namespace GI_Subtitles.Views
 
                         long? totalBytes = response.Content.Headers.ContentLength;
                         long existingLength = 0;
+                        GameDataStorage.Current.ValidateGame(Game);
 
                         using (Stream contentStream = await response.Content.ReadAsStreamAsync(),
                                       fileStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 8192, true))
@@ -2429,6 +2450,44 @@ namespace GI_Subtitles.Views
                 }
                 sw.Stop();
             }
+        }
+
+        private bool TryPrepareGame(string name)
+        {
+            try
+            {
+                GameDataStorage.Current.EnsureGame(name);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                System.Windows.MessageBox.Show(this, string.Format((string)FindResource("Storage_Error"), ex.Message),
+                    (string)FindResource("Storage_Title"), MessageBoxButton.OK, MessageBoxImage.Error);
+                return false;
+            }
+        }
+
+        private void GameStorage_Click(object sender, RoutedEventArgs e)
+        {
+            if (!DownloadButton.IsEnabled || _dataLoadLock.CurrentCount == 0 || TextSearchLookup.IsLoading)
+            {
+                System.Windows.MessageBox.Show(this, (string)FindResource("Storage_Busy"));
+                return;
+            }
+            var games = GameCatalog.Directories(_supportedGames, Game);
+            var dialog = new GameStorageWindow(GameDataStorage.Current, games) { Owner = this };
+            if (dialog.ShowDialog() != true) return;
+            try
+            {
+                Process.Start(Assembly.GetEntryAssembly().Location, "Restart");
+            }
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                System.Windows.MessageBox.Show(this, string.Format((string)FindResource("Storage_RestartFailed"), ex.Message));
+            }
+            System.Windows.Application.Current.Shutdown();
         }
 
         private void RestartButton_Click(object sender, RoutedEventArgs e)
@@ -3458,6 +3517,7 @@ namespace GI_Subtitles.Views
 
         private void TextSearch_Click(object sender, RoutedEventArgs e)
         {
+            if (_supportedGames.Count == 0) return;
             if (_textSearchWindow == null)
             {
                 _textSearchWindow = new TextSearchWindow(_supportedGames)

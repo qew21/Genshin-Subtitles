@@ -203,6 +203,7 @@
     <Compile Include="Models\GameConfig.cs" />
     <Compile Include="Models\GameConfigStore.cs" />
     <Compile Include="Models\GameMetadata.cs" />
+    <Compile Include="Models\GameCatalog.cs" />
     <Compile Include="Services\OCR\ImageProcessor.cs" />
     <Compile Include="Services\Audio\LocalVoiceFileResolver.cs" />
     <Compile Include="Services\OCR\DialogueOptionDetector.cs" />
@@ -246,6 +247,17 @@
     <Compile Include="Common\VoiceContentHelper.cs" />
     <Compile Include="Common\RelayCommand.cs" />
     <Compile Include="Common\Logger.cs" />
+    <Compile Include="Core\Storage\DirectoryJunction.cs" />
+    <Compile Include="Core\Storage\StorageTree.cs" />
+    <Compile Include="Core\Storage\GameDataStorage.cs" />
+    <Compile Include="Core\Storage\GameStorageState.cs" />
+    <Compile Include="Views\GameStorageWindow.xaml.cs">
+      <DependentUpon>GameStorageWindow.xaml</DependentUpon>
+    </Compile>
+    <Page Include="Views\GameStorageWindow.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
     <Compile Include="Models\SubtitleItem.cs" />
     <Compile Include="Models\MatchResult.cs" />
     <Compile Include="Models\ProgressInfo.cs" />

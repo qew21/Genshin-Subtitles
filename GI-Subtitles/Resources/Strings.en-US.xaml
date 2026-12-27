@@ -140,6 +140,26 @@
 <sys:String x:Key="ActivityLog_RepeatBadge" xmlns:sys="clr-namespace:System;assembly=mscorlib">repeat</sys:String>
 <sys:String x:Key="Btn_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">Open activity log</sys:String>
 <sys:String x:Key="Tray_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">Activity log</sys:String>
+    <sys:String x:Key="Storage_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">Game data storage</sys:String>
+    <sys:String x:Key="Storage_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">This folder holds language packs, search indexes and local voice files for current and future games. Settings, shortcuts and logs stay in place.</sys:String>
+    <sys:String x:Key="Storage_Current" xmlns:sys="clr-namespace:System;assembly=mscorlib">Current location</sys:String>
+    <sys:String x:Key="Storage_Open" xmlns:sys="clr-namespace:System;assembly=mscorlib">Open folder</sys:String>
+    <sys:String x:Key="Storage_Usage" xmlns:sys="clr-namespace:System;assembly=mscorlib">Game folders · {0}     Used · {1}</sys:String>
+    <sys:String x:Key="Storage_Free" xmlns:sys="clr-namespace:System;assembly=mscorlib">Free space on drive · {0}</sys:String>
+    <sys:String x:Key="Storage_Choose" xmlns:sys="clr-namespace:System;assembly=mscorlib">Change location</sys:String>
+    <sys:String x:Key="Storage_RestoreDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">Restore default location</sys:String>
+    <sys:String x:Key="Storage_PickFolder" xmlns:sys="clr-namespace:System;assembly=mscorlib">Choose a folder on a local NTFS drive. The app will create a GI-Subtitles subfolder. You can also select an empty GI-Subtitles folder directly.</sys:String>
+    <sys:String x:Key="Storage_SameLocation" xmlns:sys="clr-namespace:System;assembly=mscorlib">This folder is already in use for game data.</sys:String>
+    <sys:String x:Key="Storage_Target" xmlns:sys="clr-namespace:System;assembly=mscorlib">New location</sys:String>
+    <sys:String x:Key="Storage_ConfirmHint" xmlns:sys="clr-namespace:System;assembly=mscorlib">The subtitle app will pause recognition and restart automatically. Keep the drive connected and leave the game data files unchanged until the move finishes.</sys:String>
+    <sys:String x:Key="Storage_Confirm" xmlns:sys="clr-namespace:System;assembly=mscorlib">Restart and move data</sys:String>
+    <sys:String x:Key="Storage_Cancel" xmlns:sys="clr-namespace:System;assembly=mscorlib">Cancel</sys:String>
+    <sys:String x:Key="Storage_Back" xmlns:sys="clr-namespace:System;assembly=mscorlib">Back</sys:String>
+    <sys:String x:Key="Storage_RetryScan" xmlns:sys="clr-namespace:System;assembly=mscorlib">Check again</sys:String>
+    <sys:String x:Key="Storage_Checking" xmlns:sys="clr-namespace:System;assembly=mscorlib">Checking game data and disk space…</sys:String>
+    <sys:String x:Key="Storage_UnavailableFolder" xmlns:sys="clr-namespace:System;assembly=mscorlib">Cannot open {0}. Check the drive connection and folder permissions.</sys:String>
+    <sys:String x:Key="Storage_Migrating" xmlns:sys="clr-namespace:System;assembly=mscorlib">Moving game data</sys:String>
+    <sys:String x:Key="Storage_Wait" xmlns:sys="clr-namespace:System;assembly=mscorlib">The subtitle app will finish starting after it moves and verifies the files.</sys:String>
     <sys:String x:Key="Config_Pad_Label" xmlns:sys="clr-namespace:System;assembly=mscorlib">Subtitle Offset (Pad)</sys:String>
     <sys:String x:Key="Config_Pad_Hint" xmlns:sys="clr-namespace:System;assembly=mscorlib">Vertical pixel offset below the recognition area</sys:String>
     <sys:String x:Key="Config_Pad_Horizontal" xmlns:sys="clr-namespace:System;assembly=mscorlib">Horizontal Offset:</sys:String>
@@ -357,4 +377,12 @@
     <sys:String x:Key="Config_CaptureDwm" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM game window (default)</sys:String>
     <sys:String x:Key="Config_CaptureLegacy" xmlns:sys="clr-namespace:System;assembly=mscorlib">Screen capture (legacy)</sys:String>
     <sys:String x:Key="Config_CaptureHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM captures the game window without a capture border. Switch to legacy capture if needed; it includes other windows covering the game. Changes apply immediately.</sys:String>
+    <sys:String x:Key="Storage_Reconnect" xmlns:sys="clr-namespace:System;assembly=mscorlib">Cannot access game data. {0}&#x0a;&#x0a;Reconnect the drive and select Yes to retry. If the path changed, select No to locate the original folder. Select Cancel to quit.</sys:String>
+    <sys:String x:Key="Storage_ReconnectFolder" xmlns:sys="clr-namespace:System;assembly=mscorlib">Choose the original GI-Subtitles folder containing the game data.</sys:String>
+    <sys:String x:Key="Storage_CancelMove" xmlns:sys="clr-namespace:System;assembly=mscorlib">Copy incomplete. {0}&#x0a;&#x0a;Select Yes to retry. Select No to keep using the originals and leave partial copies in {1}. Select Cancel to quit and resume later.</sys:String>
+    <sys:String x:Key="Storage_Retry" xmlns:sys="clr-namespace:System;assembly=mscorlib">Game data is unavailable. {0}&#x0a;&#x0a;Check the drive, free space, file locks and permissions. Select OK to retry or Cancel to quit and keep your progress.</sys:String>
+    <sys:String x:Key="Storage_Busy" xmlns:sys="clr-namespace:System;assembly=mscorlib">Wait for game data to finish downloading or loading before changing the storage location.</sys:String>
+    <sys:String x:Key="Storage_Error" xmlns:sys="clr-namespace:System;assembly=mscorlib">Game data unavailable. Check the folder and drive connection, then restart the app if needed.&#x0a;{0}</sys:String>
+    <sys:String x:Key="Storage_RestartFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">Automatic restart failed. Open the app again to continue the migration.&#x0a;{0}</sys:String>
+    <sys:String x:Key="Storage_InvalidGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">Invalid game folder “{1}”. Correct the Game entry in {0} and restart the app.</sys:String>
 </ResourceDictionary>

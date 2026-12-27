@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using GI_Subtitles.Core.Storage;
 using GI_Subtitles.Models;
 using GI_Subtitles.Services.Translation;
 using GI_Subtitles.Views;
@@ -129,6 +130,131 @@ namespace GI_Test
             finally { timer.Stop(); }
             Assert.IsTrue(requests.IsCompleted, "Search requests did not finish after releasing the loader gate.");
             requests.GetAwaiter().GetResult();
+        }
+
+        [TestMethod]
+        [DataRow("zh-CN")]
+        [DataRow("en-US")]
+        [DataRow("ja-JP")]
+        [Timeout(30000)]
+        public void StorageMigration_RestorePreviewSchedulesOnlyAfterConfirmation(string culture)
+        {
+            GetDispatcher().Invoke(() =>
+            {
+                using (var paths = new TestGameDataStorage.TestFolders())
+                {
+                    var storage = paths.Open();
+                    storage.Schedule(TestGameDataStorage.Games, paths.First);
+                    storage.Resume(null);
+                    var window = new GameStorageWindow(storage, TestGameDataStorage.Games)
+                    {
+                        WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000,
+                        ShowInTaskbar = false, ShowActivated = false
+                    };
+                    var strings = GI_Subtitles.Core.UI.UiLanguageResources.Load(culture);
+                    window.Resources.MergedDictionaries.Add(strings);
+                    int stage = 0;
+                    var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+                    var deadline = DateTime.UtcNow.AddSeconds(8);
+                    timer.Tick += (sender, args) =>
+                    {
+                        if (DateTime.UtcNow > deadline) { window.Close(); return; }
+                        if (!window.SettingsPanel.IsEnabled || !window.IsVisible) return;
+                        if (stage == 0 && window.Restore.IsVisible && window.CurrentPath.Text == paths.First)
+                        {
+                            stage++;
+                            window.Restore.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        }
+                        else if (stage == 1 && window.Confirm.IsVisible && window.TargetPath.Text == paths.Local &&
+                            !storage.HasPending && Equals(window.Confirm.Content, strings["Storage_Confirm"]))
+                        {
+                            stage++;
+                            window.Confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        }
+                    };
+                    timer.Start();
+                    try { Assert.IsTrue(window.ShowDialog() == true, "Stage " + stage + " - " + window.Status.Text); }
+                    finally { timer.Stop(); }
+                    Assert.AreEqual(2, stage);
+                    Assert.IsTrue(storage.HasPending);
+                    Assert.AreEqual(paths.First, storage.Location);
+                    Assert.AreEqual(paths.Local, paths.RestartAndResume().Location);
+                }
+            });
+        }
+
+        [TestMethod]
+        [Timeout(30000)]
+        public void StorageMigration_BlocksCloseAndRestoresMainWindowOnFailureAndRetry()
+        {
+            GetDispatcher().Invoke(() =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "GI-Migration-UI-" + Guid.NewGuid().ToString("N"));
+                string local = Path.Combine(root, "profile");
+                string target = Path.Combine(root, "external");
+                const string game = "ReviewGame";
+                string alias = Path.Combine(local, game);
+                string data = Path.Combine(alias, "TextMapCHS.json");
+                var app = Application.Current;
+                var main = app.MainWindow;
+                var shutdown = app.ShutdownMode;
+                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                var sentinel = new Window();
+                try
+                {
+                    app.MainWindow = sentinel;
+                    Directory.CreateDirectory(alias);
+                    File.WriteAllText(data, "test data");
+                    var storage = new GameDataStorage(local);
+                    storage.Schedule(new[] { game }, target);
+                    GameStorageWindow progress = null;
+                    Action<GameStorageWindow> offscreen = window =>
+                    {
+                        progress = window;
+                        window.WindowStartupLocation = WindowStartupLocation.Manual;
+                        window.Left = window.Top = -10000;
+                        window.ShowActivated = window.ShowInTaskbar = false;
+                        app.MainWindow = window;
+                    };
+
+                    var interruption = new IOException("Interrupted after copying.");
+                    bool closeBlocked = false;
+                    storage.Checkpoint = phase =>
+                    {
+                        if (phase != "copied") return;
+                        app.Dispatcher.Invoke(() =>
+                        {
+                            progress.Close();
+                            closeBlocked = progress.IsVisible;
+                        });
+                        throw interruption;
+                    };
+                    var failure = Assert.Throws<IOException>(() => GameStorageWindow.RunMigration(storage, offscreen));
+                    Assert.AreSame(interruption, failure);
+                    Assert.IsTrue(closeBlocked);
+                    Assert.IsFalse(progress.IsVisible);
+                    Assert.AreSame(sentinel, app.MainWindow);
+                    Assert.AreEqual("test data", File.ReadAllText(data));
+
+                    app.MainWindow = null;
+                    var restart = new GameDataStorage(local);
+                    GameStorageWindow.RunMigration(restart, offscreen);
+                    Assert.IsFalse(progress.IsVisible);
+                    Assert.IsNull(app.MainWindow);
+                    Assert.IsFalse(restart.HasPending);
+                    Assert.AreEqual(Path.Combine(target, game), DirectoryJunction.ReadTarget(alias));
+                    Assert.AreEqual("test data", File.ReadAllText(data));
+                }
+                finally
+                {
+                    app.MainWindow = main;
+                    sentinel.Close();
+                    app.ShutdownMode = shutdown;
+                    if (DirectoryJunction.ReadTarget(alias) != null)
+                        DirectoryJunction.Remove(alias, Path.Combine(target, game));
+                    Directory.Delete(root, true);
+                }
+            });
         }
 
         private static readonly object StaGate = new object();

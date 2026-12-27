@@ -1,0 +1,292 @@
+using System;
+using System.IO;
+using System.Linq;
+using GI_Subtitles.Core.Storage;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace GI_Test
+{
+    [TestClass]
+    public class TestGameDataStorage
+    {
+        internal const string Game = "Genshin";
+        internal const string Pack = "TextMapCHS.json";
+        internal const string Original = "{\"1\":\"你好，旅行者\"}";
+        internal static readonly string[] Games = { Game };
+
+        [TestMethod]
+        public void MoveAgainAndRestoreIncludeNewAndDelistedGamesButLeaveUserFilesAlone()
+        {
+            using (var paths = new TestFolders())
+            {
+                const string delisted = "OldGame";
+                const string added = "NewGame";
+                Write(paths.Local, delisted, Pack, "old game");
+                Write(paths.Local, Game, @"audio\中文\voice.wav", "voice");
+                Write(paths.Local, "Genshin-bak", Pack, "personal backup");
+                File.WriteAllText(Path.Combine(paths.Local, "Config.json"), "settings");
+                File.WriteAllText(Path.Combine(paths.Local, "Favorites.sqlite3"), "favorites");
+                string[] initial = { Game, delisted };
+                var storage = paths.Open();
+                Assert.IsTrue(storage.IsDefault);
+                Assert.AreEqual(paths.Local, storage.Location);
+                var report = storage.Inspect(initial, storage.Location);
+                Assert.AreEqual(2, report.GameCount);
+                Assert.AreEqual(StorageTree.Measure(Path.Combine(paths.Local, Game)) +
+                    StorageTree.Measure(Path.Combine(paths.Local, delisted)), report.Bytes);
+
+                Directory.CreateDirectory(paths.First);
+                storage.Schedule(initial, paths.First);
+                Assert.IsTrue(storage.HasPending);
+                Assert.IsNull(DirectoryJunction.ReadTarget(paths.GamePath));
+                storage = paths.RestartAndResume();
+                Assert.IsFalse(storage.IsDefault);
+                Assert.AreEqual(paths.First, storage.Location);
+                AssertMapping(paths.Local, paths.First, Game);
+                AssertMapping(paths.Local, paths.First, delisted);
+                Assert.AreEqual("voice", File.ReadAllText(Path.Combine(paths.First, Game, @"audio\中文\voice.wav")));
+
+                // The catalog changes after the first migration. No second
+                // location prompt should be needed for a new game.
+                storage = paths.Open();
+                storage.EnsureGame(added);
+                AssertMapping(paths.Local, paths.First, added);
+                Write(paths.Local, added, Pack, "new game");
+                storage.EnsureGame(added);
+                Assert.AreEqual("new game", Read(paths.First, added));
+                File.WriteAllText(Path.Combine(paths.GamePath, Pack), "updated after move");
+                Assert.AreEqual("updated after move", Read(paths.First, Game));
+
+                storage.Schedule(new[] { Game, added }, paths.Second);
+                storage = paths.RestartAndResume();
+                Assert.AreEqual(paths.Second, storage.Location);
+                foreach (string game in new[] { Game, delisted, added })
+                {
+                    AssertMapping(paths.Local, paths.Second, game);
+                    Assert.IsFalse(Directory.Exists(Path.Combine(paths.First, game)));
+                }
+                Assert.AreEqual("old game", Read(paths.Second, delisted));
+                Assert.AreEqual("new game", Read(paths.Second, added));
+                Assert.AreEqual("updated after move", Read(paths.Second, Game));
+                Assert.AreEqual("personal backup", Read(paths.Local, "Genshin-bak"));
+                Assert.IsNull(DirectoryJunction.ReadTarget(Path.Combine(paths.Local, "Genshin-bak")));
+                Assert.IsFalse(Directory.Exists(Path.Combine(paths.Second, "Genshin-bak")));
+                Assert.AreEqual("settings", File.ReadAllText(Path.Combine(paths.Local, "Config.json")));
+                Assert.AreEqual("favorites", File.ReadAllText(Path.Combine(paths.Local, "Favorites.sqlite3")));
+                Assert.IsFalse(File.Exists(Path.Combine(paths.Second, "Config.json")));
+                Assert.IsFalse(File.Exists(Path.Combine(paths.Second, "Favorites.sqlite3")));
+
+                storage.Schedule(Games, null);
+                storage = paths.RestartAndResume();
+                Assert.IsTrue(storage.IsDefault);
+                Assert.AreEqual(paths.Local, storage.Location);
+                foreach (string game in new[] { Game, delisted, added })
+                {
+                    Assert.IsNull(DirectoryJunction.ReadTarget(Path.Combine(paths.Local, game)));
+                    Assert.IsFalse(Directory.Exists(Path.Combine(paths.Second, game)));
+                }
+                Assert.AreEqual("updated after move", Read(paths.Local, Game));
+                Assert.AreEqual("voice", File.ReadAllText(Path.Combine(paths.GamePath, @"audio\中文\voice.wav")));
+                Assert.AreEqual("old game", Read(paths.Local, delisted));
+                Assert.AreEqual("new game", Read(paths.Local, added));
+            }
+        }
+
+        [TestMethod]
+        public void OverlappingAndOccupiedLocationsAreRejectedBeforeAnyFilesChange()
+        {
+            using (var paths = new TestFolders())
+            {
+                Write(paths.First, Game, Pack, "someone else's file");
+                var storage = paths.Open();
+                foreach (string bad in new[] { paths.First, Path.Combine(paths.Local, "target"),
+                    Path.Combine(paths.GamePath, "target") })
+                {
+                    Assert.Throws<Exception>(() => storage.Schedule(Games, bad));
+                    Assert.IsFalse(paths.Open().HasPending);
+                    Assert.AreEqual(Original, Read(paths.Local, Game));
+                    Assert.AreEqual("someone else's file", Read(paths.First, Game));
+                }
+
+                storage.Schedule(Games, paths.Second);
+                storage = paths.RestartAndResume();
+                Assert.Throws<Exception>(() => storage.Schedule(Games, Path.Combine(paths.Second, "nested")));
+                Assert.IsFalse(paths.Open().HasPending);
+                AssertMapping(paths.Local, paths.Second, Game);
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+            }
+        }
+
+        [TestMethod]
+        public void DisconnectedDriveNeverRecreatesLocalDataAndOnlyItsOwnStoreCanReconnect()
+        {
+            using (var paths = new TestFolders())
+            {
+                paths.Open().Schedule(Games, paths.First);
+                paths.RestartAndResume();
+                Directory.Move(paths.First, paths.Second);
+                var storage = paths.Open();
+                Assert.Throws<Exception>(() => storage.Validate());
+                Assert.Throws<Exception>(() => storage.EnsureGame("NewGame"));
+                Assert.IsFalse(Directory.Exists(paths.First));
+                Assert.IsFalse(Directory.Exists(Path.Combine(paths.Local, "NewGame")));
+                Assert.AreEqual(Path.Combine(paths.First, Game), DirectoryJunction.ReadTarget(paths.GamePath));
+
+                // A different volume can take the old drive letter. The same
+                // game and file names do not identify the user's store.
+                Write(paths.First, Game, Pack, "different disk");
+                Assert.Throws<Exception>(() => storage.Validate());
+                Assert.Throws<Exception>(() => storage.Reconnect(paths.First));
+                Assert.IsFalse(paths.Open().HasPending);
+                storage.Reconnect(paths.Second);
+                storage = paths.RestartAndResume();
+                Assert.AreEqual(paths.Second, storage.Location);
+                AssertMapping(paths.Local, paths.Second, Game);
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+                Assert.AreEqual("different disk", Read(paths.First, Game));
+                storage.EnsureGame("NewGame");
+                AssertMapping(paths.Local, paths.Second, "NewGame");
+            }
+        }
+
+        [TestMethod]
+        public void MigrationDoesNotTakeOwnershipOfAManuallyLinkedGame()
+        {
+            using (var paths = new TestFolders())
+            {
+                string manual = Path.Combine(paths.Local, "ManualGame");
+                Write(paths.First, Game, Pack, "external file");
+                string existing = Path.Combine(paths.First, Game);
+                DirectoryJunction.Create(manual, existing);
+                var storage = paths.Open();
+                Assert.Throws<Exception>(() => storage.Schedule(new[] { Game, "ManualGame" }, paths.Second));
+                Assert.IsFalse(paths.Open().HasPending);
+                Assert.AreEqual(existing, DirectoryJunction.ReadTarget(manual));
+                Assert.AreEqual("external file", Read(paths.First, Game));
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void InterruptedCopyResumesFromDiskWithoutLosingOriginalBytes(bool returningHome)
+        {
+            using (var paths = new TestFolders())
+            {
+                var bytes = new byte[1024 * 1024 + 71];
+                new Random(872).NextBytes(bytes);
+                File.WriteAllBytes(Path.Combine(paths.GamePath, Pack), bytes);
+                var storage = paths.Open();
+                if (returningHome)
+                {
+                    storage.Schedule(Games, paths.First);
+                    storage = paths.RestartAndResume();
+                }
+                string source = returningHome ? paths.First : paths.Local;
+                string destination = returningHome ? paths.Local : paths.First;
+                storage.Schedule(Games, returningHome ? null : paths.First);
+                var stop = new StopAfterBlock();
+                Assert.Throws<Exception>(() => paths.Open().Resume(stop));
+                Assert.IsTrue(stop.Interrupted);
+                Assert.IsTrue(paths.Open().HasPending);
+                Assert.IsTrue(bytes.SequenceEqual(File.ReadAllBytes(Path.Combine(source, Game, Pack))));
+
+                storage = paths.RestartAndResume();
+                Assert.AreEqual(destination, storage.Location);
+                Assert.AreEqual(returningHome, storage.IsDefault);
+                Assert.IsTrue(bytes.SequenceEqual(File.ReadAllBytes(Path.Combine(destination, Game, Pack))));
+                Assert.IsTrue(bytes.SequenceEqual(File.ReadAllBytes(Path.Combine(paths.GamePath, Pack))));
+            }
+        }
+
+        // Synchronous progress makes the interruption deterministic and keeps it
+        // on the copy stack, including on very fast SSDs.
+        private sealed class StopAfterBlock : IProgress<StorageProgress>
+        {
+            internal bool Interrupted { get; private set; }
+            public void Report(StorageProgress value)
+            {
+                if (value.CompletedBytes <= 0 || value.CompletedBytes >= value.TotalBytes) return;
+                Interrupted = true;
+                throw new IOException("Simulated interruption during a file copy.");
+            }
+        }
+
+        internal static void AssertMapping(string local, string location, string game)
+        {
+            string target = Path.Combine(location, game);
+            Assert.IsTrue(Directory.Exists(target));
+            Assert.AreEqual(target, DirectoryJunction.ReadTarget(Path.Combine(local, game)));
+        }
+
+        internal static string Read(string root, string game) => File.ReadAllText(Path.Combine(root, game, Pack));
+
+        internal static void Write(string root, string game, string name, string value)
+        {
+            string path = Path.Combine(root, game, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, value);
+        }
+
+        internal sealed class TestFolders : IDisposable
+        {
+            private readonly string _external;
+            internal string Local { get; }
+            internal string GamePath => Path.Combine(Local, Game);
+            internal string First => Path.Combine(_external, "位置 A");
+            internal string Second => Path.Combine(_external, "位置 B");
+
+            internal TestFolders()
+            {
+                string id = "GI-Storage-" + Guid.NewGuid().ToString("N");
+                Local = Path.Combine(Path.GetTempPath(), id);
+                _external = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, id + "-data");
+                Assert.IsFalse(Directory.Exists(Local) || Directory.Exists(_external));
+                Directory.CreateDirectory(_external);
+                Write(Local, Game, Pack, Original);
+            }
+
+            internal GameDataStorage Open() => new GameDataStorage(Local);
+
+            internal GameDataStorage RestartAndResume()
+            {
+                var startup = Open();
+                Assert.IsTrue(startup.HasPending);
+                startup.Resume(null);
+                var restarted = Open();
+                Assert.IsFalse(restarted.HasPending);
+                restarted.Validate();
+                return restarted;
+            }
+
+            public void Dispose()
+            {
+                DeleteTestFolder(new DirectoryInfo(Local));
+                DeleteTestFolder(new DirectoryInfo(_external));
+            }
+
+            private static void DeleteTestFolder(DirectoryInfo directory)
+            {
+                // Allow nested physical test folders only. Never enumerate a
+                // junction, including a dangling link after an interrupted test.
+                string target = DirectoryJunction.ReadTarget(directory.FullName);
+                if (target != null)
+                {
+                    DirectoryJunction.Remove(directory.FullName, target);
+                    return;
+                }
+                foreach (var entry in directory.EnumerateFileSystemInfos())
+                {
+                    if (entry is DirectoryInfo child) DeleteTestFolder(child);
+                    else
+                    {
+                        Assert.IsFalse((entry.Attributes & FileAttributes.ReparsePoint) != 0);
+                        File.Delete(entry.FullName);
+                    }
+                }
+                Directory.Delete(directory.FullName, false);
+            }
+        }
+    }
+}

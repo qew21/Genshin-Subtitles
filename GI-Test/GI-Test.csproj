@@ -135,6 +135,11 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="TestUiLanguageResources.cs" />
+    <Compile Include="TestDirectoryJunction.cs" />
+    <Compile Include="TestStorageTree.cs" />
+    <Compile Include="TestGameDataStorage.cs" />
+    <Compile Include="TestStorageRecovery.cs" />
+    <Compile Include="TestStorageIntegration.cs" />
     <Compile Include="TestDwmWindowCapture.cs" />
     <Compile Include="TestFrameCaptureBatch.cs" />
     <Compile Include="TestPipelineDiagnostics.cs" />

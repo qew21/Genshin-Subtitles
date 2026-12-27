@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json;
+using GI_Subtitles.Core.Storage;
 
 namespace GI_Subtitles.Services.Audio
 {
@@ -10,6 +11,8 @@ namespace GI_Subtitles.Services.Audio
         private readonly string _applicationDataRoot;
         private readonly string _applicationDataRootPrefix;
         private readonly string _mappingFilePath;
+        private readonly GameDataStorage _storage;
+        private readonly string _game;
         private readonly object _sync = new object();
         private Dictionary<string, string> _mapping =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -33,6 +36,8 @@ namespace GI_Subtitles.Services.Audio
             _applicationDataRoot = Path.GetFullPath(applicationDataRoot)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             _applicationDataRootPrefix = _applicationDataRoot + Path.DirectorySeparatorChar;
+            _storage = new GameDataStorage(_applicationDataRoot);
+            _game = gameDirectoryName;
             _mappingFilePath = Path.Combine(
                 _applicationDataRoot, gameDirectoryName, "md5_mapping.json");
         }
@@ -46,6 +51,12 @@ namespace GI_Subtitles.Services.Audio
             {
                 try
                 {
+                    try { _storage.ValidateGame(_game); }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
+                    {
+                        Common.Logger.Log.Error(ex);
+                        return false;
+                    }
                     RefreshMappingIfNeeded();
                     if (!_mapping.TryGetValue(md5, out string relativePath) ||
                         string.IsNullOrWhiteSpace(relativePath) ||

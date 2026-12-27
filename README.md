@@ -93,6 +93,14 @@ Use the in-app downloader to convert the source tables. For manual installation,
 - Online voice synthesis API support
 - Automatically skips blank text
 
+## Moving game data to another drive
+
+Open **Settings → Other Settings → Game data storage**. Choose a writable folder on a local fixed NTFS drive. For example, selecting `D:\Subtitles` uses `D:\Subtitles\GI-Subtitles`. This subfolder must be empty. Confirm the location and available space, then restart from the dialog. No administrator privileges or Developer Mode are required.
+
+Language packs, indexes and local voices move together. Directory junctions keep existing manual installation paths working. Games added to `Games.json` use the same location on the next launch. Settings, favorites, logs and the migration record stay in AppData. Use the same dialog to move again or restore the default location.
+
+Leave the files untouched until migration finishes. Restart after an interruption to resume. If the drive letter changes, select the original `GI-Subtitles` directory when prompted. Keep the `.gi-storage-`, `.old-` and `.copy-` folders intact. Existing manual links, read-only or encrypted items and extra NTFS data streams block migration. Back up and inspect the indicated files before retrying.
+
 ## Hotkeys
 
 | Hotkey | Function |

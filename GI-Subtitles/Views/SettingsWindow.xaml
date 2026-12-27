@@ -901,6 +901,7 @@
                     <Border Grid.Row="0" Style="{StaticResource Card}" Padding="8" Margin="0,0,0,6">
                         <WrapPanel HorizontalAlignment="Left">
                             <Button Content="{DynamicResource Btn_OpenFolder}" Margin="0,0,8,0" Click="OpenAppDataFolder_Click"/>
+                            <Button x:Name="StorageButton" Content="{DynamicResource Storage_Title}" Margin="0,0,8,0" Click="GameStorage_Click"/>
                             <Button Content="{DynamicResource Btn_ActivityLog}" Margin="0,0,8,0" Click="OpenActivityLog_Click"/>
                         </WrapPanel>
                     </Border>
