@@ -1840,51 +1840,78 @@ namespace GI_Subtitles.Views
             await GetRepositoryModificationDateAsync();
         }
 
+        // Capture all three selections together. LoadGameConfig replaces the config on game
+        // changes, so keep this instance for catalog discovery and any follow-up requests.
+        internal sealed class LanguagePackBatch
+        {
+            public string Game { get; }
+            public GameConfig Config { get; }
+            public string Folder { get; }
+            public IReadOnlyList<(string Language, string Url, string Path)> Files { get; }
+
+            public LanguagePackBatch(string root, string game, GameConfig config,
+                params (bool Selected, string Language, bool IsInput)[] choices)
+            {
+                Game = game;
+                Config = config ?? throw new ArgumentNullException(nameof(config));
+                Folder = EnsureLanguagePackFolder(root, game);
+                Files = choices.Where(choice => choice.Selected).Select(choice =>
+                {
+                    string language = choice.Language;
+                    if (string.IsNullOrWhiteSpace(language) || language.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                        throw new InvalidDataException($"Invalid language code for {game}: {language}");
+
+                    string url = HasCompleteTextMapCatalog(config)
+                        ? config.TextMapFileListUrl
+                        : config.GetDownloadUrl(language, choice.IsInput);
+                    return (language, url, Path.Combine(Folder, $"TextMap{language}.json"));
+                }).ToArray();
+            }
+        }
+
         private async void DownloadButton_Click(object sender, RoutedEventArgs e)
         {
-            string folder = PrepareLanguagePackFolder();
-            if (folder == null) return;
-
-            string inputFilePath = Path.Combine(folder, $"TextMap{InputLanguage}.json");
-            string outputFilePath = Path.Combine(folder, $"TextMap{OutputLanguage}.json");
-
-            var silverSource = new SilverPalaceTextMapSource();
-            bool downloaded = false;
-            bool allDownloadsSucceeded = true;
-            if (DownloadInputCheckBox.IsChecked == true)
+            // A second batch would share temporary files with the first one.
+            if (!DownloadButton.IsEnabled) return;
+            DownloadButton.IsEnabled = false;
+            try
             {
-                allDownloadsSucceeded &= await DownloadFileAsync(InputLangDownloadUrl.Text, inputFilePath, Game, InputLanguage, silverSource);
-                downloaded = true;
-            }
-            if (DownloadOutputCheckBox.IsChecked == true)
-            {
-                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl.Text, outputFilePath, Game, OutputLanguage, silverSource);
-                downloaded = true;
-            }
+                var batch = new LanguagePackBatch(dataDir, Game, _currentGameConfig,
+                    (DownloadInputCheckBox.IsChecked == true, InputLanguage, true),
+                    (DownloadOutputCheckBox.IsChecked == true, OutputLanguage, false),
+                    (!string.IsNullOrEmpty(OutputLanguage2) && DownloadOutput2CheckBox.IsChecked == true, OutputLanguage2, false));
+                LanguagePackFolderPath.Text = batch.Folder;
+                if (batch.Files.Count == 0)
+                {
+                    Status.Content = "Please select at least one language to download.";
+                    return;
+                }
 
-            if (!string.IsNullOrEmpty(OutputLanguage2) && DownloadOutput2CheckBox.IsChecked == true)
-            {
-                string outputFilePath2 = Path.Combine(folder, $"TextMap{OutputLanguage2}.json");
-                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl2.Text, outputFilePath2, Game, OutputLanguage2, silverSource);
-                downloaded = true;
-            }
+                var silverSource = new SilverPalaceTextMapSource();
+                bool allDownloadsSucceeded = true;
+                foreach (var file in batch.Files)
+                {
+                    allDownloadsSucceeded &= await DownloadFileAsync(batch, file, silverSource);
+                }
+                if (!allDownloadsSucceeded)
+                {
+                    Status.Content = string.Format((string)FindResource("ActivityLog_Result_LanguagePackFailed"), batch.Game);
+                    return;
+                }
 
-            if (downloaded)
-            {
                 await CheckDataAsync(true);
-                if (allDownloadsSucceeded)
-                {
-                    CaptureDownloadSelectionBaseline();
-                    UpdateDownloadSelectionsForMissingPacks();
-                }
-                else
-                {
-                    UpdateDefaultDownloadSelections();
-                }
+                CaptureDownloadSelectionBaseline();
+                UpdateDownloadSelectionsForMissingPacks();
             }
-            else
+            catch (Exception ex)
             {
-                Status.Content = "Please select at least one language to download.";
+                Logger.Log.Error(ex);
+                Status.Content = ex.Message;
+                System.Windows.MessageBox.Show(ex.Message);
+            }
+            finally
+            {
+                DownloadButton.IsEnabled = true;
             }
         }
 
@@ -1951,17 +1978,20 @@ namespace GI_Subtitles.Views
             OutputConfirmButton.IsEnabled = false;
         }
 
-        private async Task<bool> DownloadFileAsync(string url, string fileName, string gameName, string language,
-            SilverPalaceTextMapSource silverSource)
+        private async Task<bool> DownloadFileAsync(LanguagePackBatch batch,
+            (string Language, string Url, string Path) request, SilverPalaceTextMapSource silverSource)
         {
+            string gameName = batch.Game;
+            GameConfig config = batch.Config;
+            string language = request.Language;
             if (!IsLanguageSelectableForGame(gameName, language))
             {
                 ShowUnavailableLanguage(gameName);
                 return false;
             }
 
-            bool hasFileListUrl = !string.IsNullOrWhiteSpace(_currentGameConfig?.TextMapFileListUrl);
-            bool hasFileUrlTemplate = !string.IsNullOrWhiteSpace(_currentGameConfig?.TextMapFileUrlTemplate);
+            bool hasFileListUrl = !string.IsNullOrWhiteSpace(config.TextMapFileListUrl);
+            bool hasFileUrlTemplate = !string.IsNullOrWhiteSpace(config.TextMapFileUrlTemplate);
             if (hasFileListUrl != hasFileUrlTemplate)
             {
                 System.Windows.MessageBox.Show(
@@ -1970,24 +2000,13 @@ namespace GI_Subtitles.Views
                 return false;
             }
             bool useTextMapCatalog = hasFileListUrl && hasFileUrlTemplate;
-            if (string.IsNullOrEmpty(url)) return false;
-
-            Uri uri = null;
-            if (useTextMapCatalog)
+            if (!Uri.TryCreate(request.Url, UriKind.Absolute, out Uri uri))
             {
-                if (!Uri.TryCreate(_currentGameConfig.TextMapFileListUrl, UriKind.Absolute, out uri))
-                {
-                    System.Windows.MessageBox.Show($"Invalid TextMap file list URL: {_currentGameConfig.TextMapFileListUrl}");
-                    return false;
-                }
-            }
-            else if (!Uri.TryCreate(url, UriKind.Absolute, out uri))
-            {
-                System.Windows.MessageBox.Show($"Invalid URL: {url}");
+                System.Windows.MessageBox.Show($"Invalid TextMap URL for {gameName} ({language}): {request.Url}");
                 return false;
             }
 
-            string fullPath = Path.Combine(dataDir, fileName);
+            string fullPath = request.Path;
             int attempt = 0;
             bool success = false;
 
@@ -1995,11 +2014,9 @@ namespace GI_Subtitles.Views
             string mediumFilePath = VoiceContentHelper.GetGenshinMediumFilePath(fullPath);
             string tmpMediumFile = string.IsNullOrEmpty(mediumFilePath) ? string.Empty : mediumFilePath + ".tmp";
             string tmpOverwriteFile = fullPath + ".overwrite.tmp";
-            string packLabel = string.IsNullOrEmpty(language) ? fileName : language;
-
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
-                _overlaySession.NoteLanguagePackDownloadStarted(packLabel);
+                _overlaySession.NoteLanguagePackDownloadStarted(language);
             });
 
             while (attempt < MaxRetries && !success)
@@ -2009,7 +2026,7 @@ namespace GI_Subtitles.Views
                     if (useTextMapCatalog)
                     {
                         await DownloadAndMergeCatalogTextMapsAsync(
-                            gameName, language, uri, tmpUpdateFile, tmpOverwriteFile, tmpMediumFile);
+                            batch, language, uri, tmpUpdateFile, tmpOverwriteFile, tmpMediumFile);
                     }
                     else if (gameName == "SilverPalace" && SilverPalaceTextMapSource.IsBuiltIn(uri, language))
                     {
@@ -2038,7 +2055,7 @@ namespace GI_Subtitles.Views
                             }
                             else if (gameName == "Genshin")
                             {
-                                string mediumUrl = _currentGameConfig?.GetMediumDownloadUrl(language);
+                                string mediumUrl = config.GetMediumDownloadUrl(language);
                                 if (!string.IsNullOrEmpty(mediumUrl) &&
                                     !string.IsNullOrEmpty(tmpMediumFile) &&
                                     Uri.TryCreate(mediumUrl, UriKind.Absolute, out Uri mediumUri))
@@ -2075,12 +2092,10 @@ namespace GI_Subtitles.Views
                         if (useTextMapCatalog &&
                             !string.IsNullOrEmpty(tmpMediumFile) && File.Exists(tmpMediumFile))
                         {
-                            if (File.Exists(mediumFilePath)) File.Delete(mediumFilePath);
-                            File.Move(tmpMediumFile, mediumFilePath);
+                            InstallLanguagePackFile(tmpMediumFile, mediumFilePath);
                         }
 
-                        if (File.Exists(fullPath)) File.Delete(fullPath);
-                        File.Move(tmpUpdateFile, fullPath);
+                        InstallLanguagePackFile(tmpUpdateFile, fullPath);
 
                         if (gameName == "Genshin")
                         {
@@ -2142,32 +2157,42 @@ namespace GI_Subtitles.Views
 
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
-                _overlaySession.NoteLanguagePackDownloadFinished(packLabel, success);
+                _overlaySession.NoteLanguagePackDownloadFinished(language, success);
             });
 
             return success;
         }
 
+        internal static void InstallLanguagePackFile(string staged, string destination)
+        {
+            // Staged files are in the destination directory. Keep the installed file until
+            // the replacement is ready, including when another process has the file locked.
+            if (File.Exists(destination)) File.Replace(staged, destination, null);
+            else File.Move(staged, destination);
+        }
+
         private async Task DownloadAndMergeCatalogTextMapsAsync(
-            string gameName,
+            LanguagePackBatch batch,
             string language,
             Uri fileListUri,
             string mainDestinationPath,
             string overwriteDestinationPath,
             string mediumDestinationPath)
         {
-            string mappedLanguage = _currentGameConfig.GetMappedLanguage(language);
+            string gameName = batch.Game;
+            GameConfig config = batch.Config;
+            string mappedLanguage = config.GetMappedLanguage(language);
             TextMapDownloadPlan plan;
             bool isZenlessCatalog = string.Equals(
-                _currentGameConfig.RepoType, "ZenlessGitMero", StringComparison.OrdinalIgnoreCase) ||
+                config.RepoType, "ZenlessGitMero", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(fileListUri.Host, "git.mero.moe", StringComparison.OrdinalIgnoreCase);
             bool isGitLabCatalog = string.Equals(
-                _currentGameConfig.RepoType, "GitLab", StringComparison.OrdinalIgnoreCase) ||
+                config.RepoType, "GitLab", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(fileListUri.Host, "gitlab.com", StringComparison.OrdinalIgnoreCase);
             if (isZenlessCatalog)
             {
                 plan = await ZenlessTextMapSource.DiscoverAsync(
-                    client, fileListUri, _currentGameConfig.TextMapFileUrlTemplate, mappedLanguage);
+                    client, fileListUri, config.TextMapFileUrlTemplate, mappedLanguage);
             }
             else if (isGitLabCatalog)
             {
@@ -2175,14 +2200,14 @@ namespace GI_Subtitles.Views
                 plan = await GitLabTextMapSource.DiscoverAsync(
                     client,
                     fileListUri,
-                    _currentGameConfig.TextMapFileUrlTemplate,
+                    config.TextMapFileUrlTemplate,
                     mappedLanguage,
                     includeMediumFiles: includeMediumFiles);
             }
             else
             {
                 throw new InvalidOperationException(
-                    $"The TextMap catalog type '{_currentGameConfig.RepoType}' is not supported for {gameName}.");
+                    $"The TextMap catalog type '{config.RepoType}' is not supported for {gameName}.");
             }
 
             await DownloadAndMergeTextMapFileSetAsync(

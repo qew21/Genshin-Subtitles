@@ -453,7 +453,8 @@
                         </Grid.RowDefinitions>
 
                         <!-- Control panel: language & game selection -->
-                        <Border Style="{StaticResource Card}" Padding="16" Margin="0,0,0,18">
+                        <Border Style="{StaticResource Card}" Padding="16" Margin="0,0,0,18"
+                                IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}">
                         <WrapPanel HorizontalAlignment="Center">
                             <!-- UI language control is now moved to tray Language menu, keep hidden here for compatibility -->
                             <TextBlock Text="{DynamicResource UI_Language}" VerticalAlignment="Center" Margin="0,0,6,0"
@@ -533,6 +534,7 @@
                                     </TextBlock>
                                     <DockPanel Margin="0,4,0,0" LastChildFill="True">
                                         <CheckBox x:Name="DownloadInputCheckBox"
+                                                  IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}"
                                                   Content="{DynamicResource Download_Input_Lang}"
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="InputLangDownloadUrl" Style="{StaticResource LinkTextBox}" Text="" 
@@ -541,6 +543,7 @@
                                     </DockPanel>
                                     <DockPanel Margin="0,4,0,0" LastChildFill="True">
                                         <CheckBox x:Name="DownloadOutputCheckBox"
+                                                  IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}"
                                                   Content="{DynamicResource Download_Output_Lang}"
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="OutputLangDownloadUrl" Style="{StaticResource LinkTextBox}" Text="" 
@@ -550,6 +553,7 @@
                                     <!-- Optional second output language download link (when multi-output is enabled) -->
                                     <DockPanel x:Name="SecondOutputDownloadPanel" Margin="0,4,0,0" LastChildFill="True">
                                         <CheckBox x:Name="DownloadOutput2CheckBox"
+                                                  IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}"
                                                   Content="{DynamicResource Download_Output_Lang}"
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="OutputLangDownloadUrl2" Style="{StaticResource LinkTextBox}" Text="" 

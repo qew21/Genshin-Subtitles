@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using GI_Subtitles.Models;
 using GI_Subtitles.Views;
 using System.Threading;
 using System.Windows;
@@ -67,6 +68,80 @@ namespace GI_Test
             Assert.IsTrue(callbacks.Count >= 4);
             Assert.IsTrue(callbacks.All(message => !string.IsNullOrEmpty(message)));
         });
+
+        [TestMethod]
+        public void LanguagePackBatch_CapturesBothOutputsBeforeAnotherGameIsSelected()
+        {
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            try
+            {
+                var game = new GameConfig
+                {
+                    InputUrlTemplate = "https://example.org/a/source/{Language}",
+                    OutputUrlTemplate = "https://example.org/a/output/{Language}",
+                    MediumUrlTemplate = "https://example.org/a/medium/{Language}"
+                };
+                game.LanguageMapping.Add("JP", "JA");
+                var selection = new[] { (true, "CHS", true), (true, "EN", false), (true, "JP", false) };
+                var first = new SettingsWindow.LanguagePackBatch(root, "Genshin", game, selection);
+
+                // The user changes both the game and the checked languages while input is in flight.
+                selection[0] = (false, "CHS", true);
+                selection[1] = (false, "EN", false);
+                selection[2] = (true, "KR", false);
+                var next = new SettingsWindow.LanguagePackBatch(root, "StarRail", new GameConfig
+                {
+                    TextMapFileListUrl = "https://example.org/b/list",
+                    TextMapFileUrlTemplate = "https://example.org/b/{Path}"
+                }, selection);
+
+                Assert.AreEqual("Genshin", first.Game);
+                Assert.AreEqual(3, first.Files.Count);
+                Assert.AreEqual("https://example.org/a/source/CHS", first.Files[0].Url);
+                Assert.AreEqual("https://example.org/a/output/EN", first.Files[1].Url);
+                Assert.AreEqual("https://example.org/a/output/JA", first.Files[2].Url);
+                Assert.AreEqual("https://example.org/a/medium/JA", first.Config.GetMediumDownloadUrl(first.Files[2].Language));
+                Assert.AreEqual(Path.Combine(root, "Genshin", "TextMapJP.json"), first.Files[2].Path);
+                Assert.AreEqual("https://example.org/b/list", next.Files.Single().Url);
+                Assert.AreEqual(Path.Combine(root, "StarRail", "TextMapKR.json"), next.Files.Single().Path);
+            }
+            finally
+            {
+                foreach (string game in new[] { "Genshin", "StarRail" })
+                {
+                    string path = Path.Combine(root, game);
+                    if (Directory.Exists(path)) Directory.Delete(path);
+                }
+                if (Directory.Exists(root)) Directory.Delete(root);
+            }
+        }
+
+        [TestMethod]
+        public void LanguagePackInstall_FailedReplacementPreservesInstalledFileAndAllowsRetry()
+        {
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            string folder = SettingsWindow.EnsureLanguagePackFolder(root, "StarRail");
+            string file = Path.Combine(folder, "TextMapEN.json");
+            string staged = file + ".update.tmp";
+            try
+            {
+                File.WriteAllText(staged, "installed");
+                SettingsWindow.InstallLanguagePackFile(staged, file);
+                Assert.Throws<IOException>(() => SettingsWindow.InstallLanguagePackFile(staged, file));
+                Assert.AreEqual("installed", File.ReadAllText(file));
+                File.WriteAllText(staged, "updated");
+                SettingsWindow.InstallLanguagePackFile(staged, file);
+                Assert.AreEqual("updated", File.ReadAllText(file));
+                Assert.IsFalse(File.Exists(staged));
+            }
+            finally
+            {
+                File.Delete(staged);
+                File.Delete(file);
+                Directory.Delete(folder);
+                Directory.Delete(root);
+            }
+        }
 
         [TestMethod]
         public void LanguagePackFolder_UsesSelectedGameAndRecreatesMissingDirectory()
