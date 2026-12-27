@@ -170,6 +170,73 @@ namespace GI_Subtitles.Core.Storage
             }
         }
 
+        // The language-pack page only needs logical file sizes. Do not repair
+        // mappings, create folders or require migration's delete access here.
+        internal GameStorageUsage ReadUsage(string[] games)
+        {
+            StorageRoot Snapshot()
+            {
+                lock (_gate)
+                {
+                    var state = Read();
+                    CheckActive(state, repair: false);
+                    return state.Active;
+                }
+            }
+
+            // Keep a large voice library scan off the lock used by the UI for
+            // switching games. Validate again before publishing the measurements.
+            Physical(_root);
+            using var local = DirectoryJunction.HoldDirectory(_root);
+            var active = Snapshot();
+            using var external = active.Local ? null : DirectoryJunction.HoldDirectory(active.Path);
+
+            // The stored list can contain delisted games. Newly catalogued
+            // games may still have a local folder awaiting registration.
+            var names = active.Games.Concat(games).Distinct(Names).ToArray();
+            CheckNames(names);
+            var managed = new HashSet<string>(active.Games, Names);
+            var sizes = new Dictionary<string, long>(Names);
+            foreach (string game in names)
+            {
+                bool moved = managed.Contains(game);
+                string path = moved ? Path.Combine(active.Path, game) : Alias(game);
+                if (!moved)
+                {
+                    // Only an absent, unregistered game is a legitimate zero.
+                    // Directory.Exists would also hide access and I/O errors.
+                    try { File.GetAttributes(path); }
+                    catch (FileNotFoundException)
+                    {
+                        sizes.Add(game, 0);
+                        continue;
+                    }
+                }
+                sizes.Add(game, DirectoryBytes(new DirectoryInfo(path)));
+            }
+            var current = Snapshot();
+            if (active.Id != current.Id || !Equal(active.Path, current.Path) ||
+                !active.Games.SequenceEqual(current.Games, Names))
+                throw new IOException("The game data location changed during the scan. Refresh to measure it again.");
+            return new GameStorageUsage(sizes, new DriveInfo("C").AvailableFreeSpace, Folder(active), active.Local);
+        }
+
+        private static long DirectoryBytes(DirectoryInfo folder)
+        {
+            // Open each directory without following reparse points and keep
+            // its parent in place while descending. File lengths come from
+            // the directory listing even when the files are open exclusively.
+            using var guard = DirectoryJunction.HoldDirectory(folder.FullName);
+            long bytes = 0;
+            foreach (var entry in folder.EnumerateFileSystemInfos())
+            {
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException($"Cannot measure a linked game data entry: {entry.FullName}");
+                bytes = checked(bytes + (entry is DirectoryInfo child ? DirectoryBytes(child) : ((FileInfo)entry).Length));
+            }
+            return bytes;
+        }
+
         internal StorageReport Inspect(string[] games, string destination)
         {
             lock (_gate)

@@ -154,6 +154,11 @@
 <sys:String x:Key="Btn_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">打开活动日志</sys:String>
 <sys:String x:Key="Tray_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">活动日志</sys:String>
     <sys:String x:Key="Storage_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">游戏数据存储</sys:String>
+    <sys:String x:Key="Storage_AllGames" xmlns:sys="clr-namespace:System;assembly=mscorlib">全部游戏</sys:String>
+    <sys:String x:Key="Storage_CFree" xmlns:sys="clr-namespace:System;assembly=mscorlib">C 盘可用</sys:String>
+    <sys:String x:Key="Storage_Breakdown" xmlns:sys="clr-namespace:System;assembly=mscorlib">各游戏占用明细</sys:String>
+    <sys:String x:Key="Storage_Refresh" xmlns:sys="clr-namespace:System;assembly=mscorlib">刷新</sys:String>
+    <sys:String x:Key="Storage_Move" xmlns:sys="clr-namespace:System;assembly=mscorlib">迁移游戏数据</sys:String>
     <sys:String x:Key="Storage_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">现有和新增游戏的语言包、匹配索引和本地配音统一存放在这里。设置、快捷键和日志留在原位置。</sys:String>
     <sys:String x:Key="Storage_Current" xmlns:sys="clr-namespace:System;assembly=mscorlib">当前存储位置</sys:String>
     <sys:String x:Key="Storage_Open" xmlns:sys="clr-namespace:System;assembly=mscorlib">打开目录</sys:String>

@@ -146,6 +146,11 @@
 <sys:String x:Key="Btn_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">活動ログを開く</sys:String>
 <sys:String x:Key="Tray_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">活動ログ</sys:String>
     <sys:String x:Key="Storage_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータの保存先</sys:String>
+    <sys:String x:Key="Storage_AllGames" xmlns:sys="clr-namespace:System;assembly=mscorlib">全ゲーム</sys:String>
+    <sys:String x:Key="Storage_CFree" xmlns:sys="clr-namespace:System;assembly=mscorlib">C ドライブの空き</sys:String>
+    <sys:String x:Key="Storage_Breakdown" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲーム別の使用量</sys:String>
+    <sys:String x:Key="Storage_Refresh" xmlns:sys="clr-namespace:System;assembly=mscorlib">更新</sys:String>
+    <sys:String x:Key="Storage_Move" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータを移動</sys:String>
     <sys:String x:Key="Storage_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">現在と今後追加するゲームの言語パック、検索インデックス、ローカル音声をまとめて保存します。設定、ショートカット、ログは元の場所に残ります。</sys:String>
     <sys:String x:Key="Storage_Current" xmlns:sys="clr-namespace:System;assembly=mscorlib">現在の保存先</sys:String>
     <sys:String x:Key="Storage_Open" xmlns:sys="clr-namespace:System;assembly=mscorlib">フォルダーを開く</sys:String>

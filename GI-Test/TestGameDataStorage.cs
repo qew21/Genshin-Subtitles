@@ -15,6 +15,114 @@ namespace GI_Test
         internal static readonly string[] Games = { Game };
 
         [TestMethod]
+        public void UsageReadsOnlyCatalogGameLengthsAndLeavesUninstalledGamesAlone()
+        {
+            using (var paths = new TestFolders())
+            {
+                const string added = "NewGame";
+                Write(paths.Local, Game, @"audio\中文\voice.wav", "voice");
+                Write(paths.Local, "CustomGame", Pack, "data");
+                Write(paths.Local, "Genshin-bak", Pack, "personal backup");
+                Write(paths.First, Game, Pack, "outside the catalog");
+                DirectoryJunction.Create(Path.Combine(paths.Local, "Unknown"), Path.Combine(paths.First, Game));
+                File.WriteAllText(Path.Combine(paths.Local, "Config.json"), "settings");
+
+                string pack = Path.Combine(paths.GamePath, Pack);
+                long gameBytes = new FileInfo(pack).Length + 5;
+                using (File.Open(pack, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    var usage = paths.Open().ReadUsage(new[] { Game, "genshin", "CustomGame", added });
+                    Assert.IsTrue(usage.IsDefault);
+                    Assert.AreEqual(paths.Local, usage.Location);
+                    Assert.IsTrue(usage.FreeBytesOnC >= 0);
+                    Assert.AreEqual(3, usage.BytesByGame.Count);
+                    Assert.AreEqual(gameBytes, usage.BytesByGame[Game]);
+                    Assert.AreEqual(4L, usage.BytesByGame["CustomGame"]);
+                    Assert.AreEqual(0L, usage.BytesByGame[added]);
+                    Assert.AreEqual(gameBytes + 4, usage.TotalBytes);
+                }
+                Assert.IsFalse(Directory.Exists(Path.Combine(paths.Local, added)));
+                Assert.IsFalse(File.Exists(Path.Combine(paths.Local, ".game-storage.json")));
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+            }
+        }
+
+        [TestMethod]
+        public void UsageCountsDelistedAndNewGamesExactlyOnceBeforeAndAfterRegistration()
+        {
+            using (var paths = new TestFolders())
+            {
+                const string old = "OldGame", added = "NewGame";
+                Write(paths.Local, old, Pack, "old");
+                paths.Open().Schedule(new[] { Game, old }, paths.First);
+                var storage = paths.RestartAndResume();
+                Write(paths.Local, added, Pack, "new game");
+                Write(paths.First, "Unmanaged", Pack, "not a registered game");
+                var catalog = new[] { Game, "genshin", added };
+                long gameBytes = new FileInfo(Path.Combine(paths.First, Game, Pack)).Length;
+
+                void CheckUsage(GameStorageUsage usage)
+                {
+                    Assert.IsFalse(usage.IsDefault);
+                    Assert.AreEqual(paths.First, usage.Location);
+                    Assert.AreEqual(3, usage.BytesByGame.Count);
+                    Assert.AreEqual(gameBytes, usage.BytesByGame[Game]);
+                    Assert.AreEqual(3L, usage.BytesByGame[old]);
+                    Assert.AreEqual(8L, usage.BytesByGame[added]);
+                    Assert.AreEqual(gameBytes + 11, usage.TotalBytes);
+                }
+
+                CheckUsage(storage.ReadUsage(catalog));
+                Assert.IsFalse(storage.HasPending);
+                Assert.IsNull(DirectoryJunction.ReadTarget(Path.Combine(paths.Local, added)));
+                Assert.IsFalse(Directory.Exists(Path.Combine(paths.First, added)));
+                Assert.IsTrue(storage.PrepareNewGames(catalog));
+                Assert.Throws<IOException>(() => storage.ReadUsage(catalog));
+                storage = paths.RestartAndResume();
+                AssertMapping(paths.Local, paths.First, added);
+                CheckUsage(storage.ReadUsage(catalog));
+            }
+        }
+
+        [TestMethod]
+        public void UsageRejectsUnmanagedLinksAndInvalidNames()
+        {
+            using (var paths = new TestFolders())
+            {
+                Write(paths.First, Game, Pack, "external");
+                string outside = Path.Combine(paths.First, Game);
+                DirectoryJunction.Create(Path.Combine(paths.Local, "Manual"), outside);
+                DirectoryJunction.Create(Path.Combine(paths.GamePath, "audio"), outside);
+                var storage = paths.Open();
+                Assert.Throws<InvalidDataException>(() => storage.ReadUsage(new[] { ".." }));
+                Assert.Throws<IOException>(() => storage.ReadUsage(new[] { "Manual" }));
+                Assert.Throws<IOException>(() => storage.ReadUsage(Games));
+                Assert.AreEqual("external", Read(paths.First, Game));
+            }
+        }
+
+        [TestMethod]
+        public void UsageRejectsMissingMappingsAndReplacementDrivesWithoutRepairingThem()
+        {
+            using (var paths = new TestFolders())
+            {
+                paths.Open().Schedule(Games, paths.First);
+                var storage = paths.RestartAndResume();
+                string target = Path.Combine(paths.First, Game);
+                DirectoryJunction.Remove(paths.GamePath, target);
+                Assert.Throws<IOException>(() => storage.ReadUsage(Games));
+                Assert.IsNull(DirectoryJunction.ReadTarget(paths.GamePath));
+
+                DirectoryJunction.Create(paths.GamePath, target);
+                Directory.Move(paths.First, paths.Second);
+                Write(paths.First, Game, Pack, "different disk");
+                Assert.Throws<IOException>(() => storage.ReadUsage(Games));
+                Assert.AreEqual("different disk", Read(paths.First, Game));
+                Assert.AreEqual(Original, Read(paths.Second, Game));
+            }
+        }
+
+        [TestMethod]
         public void MoveAgainAndRestoreIncludeNewAndDelistedGamesButLeaveUserFilesAlone()
         {
             using (var paths = new TestFolders())

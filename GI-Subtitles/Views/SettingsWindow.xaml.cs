@@ -820,6 +820,7 @@ namespace GI_Subtitles.Views
                 // Apply language resources and persist configuration
                 ApplyLanguage(cultureTag);
                 Config.Set("UILang", cultureTag);
+                RefreshStorageUsage();
                 if (SubtitleBackgroundColorComboBox != null)
                 {
                     _subtitleStyleInitializing = true;
@@ -934,7 +935,8 @@ namespace GI_Subtitles.Views
                 string error = $"Cannot load {Path.Combine(dataDir, "Games.json")}. Correct the file and restart GI-Subtitles. {ex.Message}";
                 Logger.Log.Error(error);
                 System.Windows.MessageBox.Show(error);
-                GameSelector.IsEnabled = StorageButton.IsEnabled = TextSearchButton.IsEnabled = false;
+                GameSelector.IsEnabled = StorageSummary.IsEnabled = TextSearchButton.IsEnabled = false;
+                StorageSummary.ShowError(Game, error);
                 return;
             }
 
@@ -1403,6 +1405,7 @@ namespace GI_Subtitles.Views
                     }
 
                     PrepareLanguagePackFolder();
+                    RefreshStorageUsage();
 
                     if (_currentGameConfig != null && !string.IsNullOrEmpty(_currentGameConfig.Warning))
                     {
@@ -1644,6 +1647,7 @@ namespace GI_Subtitles.Views
             {
                 _dataLoadLock.Release();
                 DisplayLocalFileDates();
+                RefreshStorageUsage();
             }
         }
 
@@ -2123,6 +2127,7 @@ namespace GI_Subtitles.Views
             finally
             {
                 DownloadButton.IsEnabled = true;
+                RefreshStorageUsage();
             }
         }
 
@@ -2664,6 +2669,58 @@ namespace GI_Subtitles.Views
                     (string)FindResource("Storage_Title"), MessageBoxButton.OK, MessageBoxImage.Error);
                 return false;
             }
+        }
+
+        private bool _readingStorage, _storageRefreshPending;
+
+        private void StorageSummary_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if ((bool)e.NewValue) RefreshStorageUsage();
+        }
+
+        private void RefreshStorage_Click(object sender, RoutedEventArgs e) => RefreshStorageUsage();
+
+        // Coalesce requests from a game switch, a download and a cache rebuild.
+        // Never publish a result for an earlier game or a hidden tab.
+        private async void RefreshStorageUsage()
+        {
+            if (StorageSummary?.IsVisible != true || _supportedGames.Count == 0) return;
+            _storageRefreshPending = true;
+            if (_readingStorage)
+            {
+                StorageSummary.ShowLoading(Game);
+                return;
+            }
+            _readingStorage = true;
+            try
+            {
+                while (_storageRefreshPending && StorageSummary.IsVisible)
+                {
+                    _storageRefreshPending = false;
+                    string selected = Game;
+                    string label = selected;
+                    try
+                    {
+                        string culture = Config.Get("UILang", "zh-CN");
+                        var names = _supportedGames.ToDictionary(g => g.Name, g =>
+                            g.DisplayNames != null && g.DisplayNames.TryGetValue(culture, out string name)
+                                ? name : g.Name, StringComparer.OrdinalIgnoreCase);
+                        if (names.TryGetValue(selected, out string display)) label = display;
+                        StorageSummary.ShowLoading(label);
+                        string[] games = GameCatalog.Directories(_supportedGames, _appliedMatch.Game);
+                        var usage = await Task.Run(() => GameDataStorage.Current.ReadUsage(games));
+                        if (!_storageRefreshPending && StorageSummary.IsVisible)
+                            StorageSummary.ShowUsage(usage, selected, names);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Log.Error(ex);
+                        if (!_storageRefreshPending && StorageSummary.IsVisible)
+                            StorageSummary.ShowError(label, string.Format((string)FindResource("Storage_Error"), ex.Message));
+                    }
+                }
+            }
+            finally { _readingStorage = false; }
         }
 
         private bool ReadyForRestart()

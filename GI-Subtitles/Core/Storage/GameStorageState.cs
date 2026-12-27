@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -9,6 +10,24 @@ using GI_Subtitles.Common;
 
 namespace GI_Subtitles.Core.Storage
 {
+    internal sealed class GameStorageUsage
+    {
+        public IReadOnlyDictionary<string, long> BytesByGame { get; }
+        public long TotalBytes { get; }
+        public long FreeBytesOnC { get; }
+        public string Location { get; }
+        public bool IsDefault { get; }
+
+        internal GameStorageUsage(Dictionary<string, long> sizes, long freeBytesOnC, string location, bool isDefault)
+        {
+            BytesByGame = new ReadOnlyDictionary<string, long>(sizes);
+            TotalBytes = sizes.Values.Sum();
+            FreeBytesOnC = freeBytesOnC;
+            Location = location;
+            IsDefault = isDefault;
+        }
+    }
+
     internal sealed class StorageReport
     {
         public string Location { get; set; }

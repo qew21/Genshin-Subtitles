@@ -146,6 +146,11 @@
 <sys:String x:Key="Btn_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">Open activity log</sys:String>
 <sys:String x:Key="Tray_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">Activity log</sys:String>
     <sys:String x:Key="Storage_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">Game data storage</sys:String>
+    <sys:String x:Key="Storage_AllGames" xmlns:sys="clr-namespace:System;assembly=mscorlib">All games</sys:String>
+    <sys:String x:Key="Storage_CFree" xmlns:sys="clr-namespace:System;assembly=mscorlib">Free on C</sys:String>
+    <sys:String x:Key="Storage_Breakdown" xmlns:sys="clr-namespace:System;assembly=mscorlib">Storage by game</sys:String>
+    <sys:String x:Key="Storage_Refresh" xmlns:sys="clr-namespace:System;assembly=mscorlib">Refresh</sys:String>
+    <sys:String x:Key="Storage_Move" xmlns:sys="clr-namespace:System;assembly=mscorlib">Move game data</sys:String>
     <sys:String x:Key="Storage_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">This folder holds language packs, search indexes and local voice files for current and future games. Settings, shortcuts and logs stay in place.</sys:String>
     <sys:String x:Key="Storage_Current" xmlns:sys="clr-namespace:System;assembly=mscorlib">Current location</sys:String>
     <sys:String x:Key="Storage_Open" xmlns:sys="clr-namespace:System;assembly=mscorlib">Open folder</sys:String>

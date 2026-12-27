@@ -35,7 +35,7 @@ namespace GI_Subtitles.Views
 
         private string Text(string key, params object[] args) => string.Format((string)FindResource(key), args);
 
-        private static string SizeLabel(long bytes)
+        internal static string SizeLabel(long bytes)
         {
             string[] units = { "B", "KiB", "MiB", "GiB", "TiB" };
             double size = bytes;
