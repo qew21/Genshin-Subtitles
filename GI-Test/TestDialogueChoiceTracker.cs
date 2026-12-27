@@ -327,6 +327,138 @@ namespace GI_Test
         }
 
         [TestMethod]
+        [DataRow(false, 250)]
+        [DataRow(true, 250)]
+        [DataRow(false, 210)]
+        [DataRow(true, 210)]
+        public void CaptureSpanningClickCannotEraseHitOrCountAsConfirmedDisappearance(bool deferredInput, int finished)
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(Frame(), 100, Away);
+                // The disappearance can be timestamped on the same tick as the press.
+                if (deferredInput) tracker.Observe(Frame(false), 200, Away, captureFinished: finished);
+                tracker.Press(First, 210);
+                tracker.Release(First, 225);
+                if (!deferredInput) tracker.Observe(Frame(false), 200, Away, captureFinished: finished);
+                var target = tracker.Current(Away, 260);
+                Assert.IsNotNull(target);
+                Assert.IsTrue(target.Button.Contains(First));
+                tracker.Observe(Frame(false), 330, Away);
+                Assert.IsFalse(tracker.Confirmed);
+                tracker.Observe(Frame(false), 410, Away);
+                Assert.IsTrue(tracker.Confirmed);
+                Assert.AreSame(target, tracker.Current(Away, 415));
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false, 200)]
+        [DataRow(true, 200)]
+        [DataRow(false, 215)]
+        [DataRow(true, 215)]
+        public void ShortOverlappingCaptureCanSupplyFirstHit(bool deferredInput, int started)
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(Frame(false), 100, Away);
+                if (deferredInput) tracker.Observe(Frame(), started, Away, captureFinished: 235);
+                tracker.Press(Second, 210);
+                tracker.Release(Second, 225);
+                if (!deferredInput) tracker.Observe(Frame(), started, Away, captureFinished: 235);
+                Assert.IsTrue(tracker.Current(Away, 240).Button.Contains(Second));
+                tracker.Observe(Frame(false), 310, Away);
+                tracker.Observe(Frame(false), 390, Away);
+                Assert.IsTrue(tracker.Confirmed);
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void LateReleaseCannotSelectAMenuThatAppearedAfterTheClick(bool deferredPress)
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(Frame(false), 100, Away);
+                if (!deferredPress) tracker.Press(Second, 210);
+                tracker.Observe(Frame(), 230, Away, captureFinished: 235);
+                if (deferredPress) tracker.Press(Second, 210);
+                tracker.Release(Second, 225);
+                Assert.IsNull(tracker.Current(Away, 240));
+                tracker.Observe(Frame(false), 310, Away);
+                tracker.Observe(Frame(false), 390, Away);
+                Assert.IsFalse(tracker.Confirmed);
+            }
+        }
+
+        [TestMethod]
+        public void ExtraTapAfterDisappearancePreservesOriginalClickAndSubtitlePriority()
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(Frame(), 100, First);
+                tracker.Press(First, 160);
+                tracker.Release(First, 170);
+                var hit = tracker.Current(First, 180);
+                Assert.IsNotNull(hit);
+                tracker.Observe(Frame(false), 200, First);
+                tracker.NoteSubtitleChanged(230);
+                Assert.IsFalse(tracker.Press(First, 280));
+                tracker.Release(First, 290);
+                tracker.Observe(Frame(false), 310, First);
+                Assert.IsTrue(tracker.Confirmed);
+                Assert.AreSame(hit, tracker.Current(First, 320));
+                Assert.IsFalse(tracker.CanPlayConfirmedVoice);
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void RepeatedPressOnSameFrameKeepsReleaseButVisibleNewChoiceReplacesIt(bool differentRow)
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(Frame(), 100, First);
+                tracker.Press(First, 160);
+                tracker.Release(First, 170);
+                Assert.IsFalse(tracker.Press(differentRow ? Second : First, 185));
+                tracker.Release(Away, 195);
+                Assert.IsTrue(tracker.Current(Away, 199).Button.Contains(First));
+                tracker.Observe(Frame(), 210, Second);
+                Assert.IsTrue(tracker.Press(Second, 240));
+                tracker.Release(Second, 260);
+                tracker.Observe(Frame(false), 310, Away);
+                tracker.Observe(Frame(false), 400, Away);
+                Assert.IsTrue(tracker.Confirmed);
+                Assert.IsTrue(tracker.Current(Away, 410).Button.Contains(Second));
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void CrossRowTapWithoutFreshCapturePreservesChoiceAndSubtitlePriority(bool captureSpansRelease)
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(Frame(), 100, Away);
+                tracker.Press(First, 160);
+                tracker.Release(First, 170);
+                if (captureSpansRelease) tracker.Observe(Frame(), 165, Away, captureFinished: 175);
+                tracker.NoteSubtitleChanged(180);
+                Assert.IsFalse(tracker.Press(Second, 185));
+                tracker.Release(Second, 195);
+                tracker.Observe(Frame(false), 250, Away);
+                tracker.Observe(Frame(false), 330, Away);
+                Assert.IsTrue(tracker.Confirmed);
+                Assert.IsTrue(tracker.Current(Away, 340).Button.Contains(First));
+                Assert.IsFalse(tracker.CanPlayConfirmedVoice);
+            }
+        }
+
+        [TestMethod]
         public void DeferredInputUsesFrameAtClickTimeAndNeverResurrectsClosedList()
         {
             using (var tracker = new DialogueChoiceTracker())
@@ -334,8 +466,9 @@ namespace GI_Test
                 tracker.Observe(Frame(), 100, Away);
                 tracker.Observe(Frame(false), 200, Away);
                 tracker.Press(First, 160);
-                tracker.Release(First, 170);
                 Assert.IsNotNull(tracker.Current(Away, 240));
+                tracker.Release(Second, 170); // A drag cancels the first hit.
+                Assert.IsFalse(tracker.TrackingClick);
                 tracker.Press(First, 280);
                 tracker.Release(First, 290);
                 tracker.Observe(Frame(false), 310, Away);

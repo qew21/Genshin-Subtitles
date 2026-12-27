@@ -210,15 +210,16 @@ namespace GI_Subtitles.Views
             Mat frame = null;
             try
             {
-                int captured = 0;
+                int captureStarted = 0, captureFinished = 0;
                 DialogueButtonLocator.Layout layout = null;
                 frame = await Task.Run(() =>
                 {
                     if (!GameWindowLocator.IsForegroundGameWindow(handle)) return null;
-                    captured = Environment.TickCount;
-                    // Resolve one layout per frame off the UI thread. A fast
-                    // click can land anywhere in either cached game frame.
+                    // The shared capture backend may wait for a subtitle read.
+                    // Bound the pixel acquisition separately from layout analysis.
+                    captureStarted = Environment.TickCount;
                     using var bitmap = CaptureRectangleScaled(area.Capture, area.MaxSide, game, handle);
+                    captureFinished = Environment.TickCount;
                     var pixels = bitmap.ToMat();
                     try
                     {
@@ -237,7 +238,7 @@ namespace GI_Subtitles.Views
                 var pointer = area.Pointer(position, _overlaySession.Pairs);
                 var owned = frame;
                 frame = null;
-                _choices.Observe(owned, captured, pointer, layout);
+                _choices.Observe(owned, captureStarted, pointer, layout, captureFinished);
                 UpdateDialogueChoice(pointer, Environment.TickCount);
             }
             catch (Exception ex)

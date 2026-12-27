@@ -13,12 +13,13 @@ namespace GI_Subtitles.Services.OCR
         // A short capture stall should not hide a translation already on screen.
         // Clicks still require a frame no older than FrameLifetimeMs.
         private const int PreviewLifetimeMs = 1000;
+        private const int ClickCaptureMs = 100;
         private const int ConfirmWithinMs = 1200;
         private readonly List<Target> _cache = new List<Target>();
         private Mat _frame, _previous;
         private DialogueButtonLocator.Layout _layout, _previousLayout;
-        private int _frameTime, _previousTime, _entered, _downTime, _missing;
-        private int? _upTime, _lastSubtitleTime;
+        private int _frameStart, _frameTime, _previousStart, _previousTime, _entered, _downTime, _missing;
+        private int? _upTime, _lastSubtitleTime, _provisionalStart;
         private Point _down, _up;
         private Target _hover, _pressed;
         private bool _waitingForFrame, _hoverMissed;
@@ -186,12 +187,33 @@ namespace GI_Subtitles.Services.OCR
             return target;
         }
 
-        private Target LocatePressedButton(Mat frame)
+        private Target LocatePressedButton(Mat frame, Point pointer)
         {
             // Never confirm from the hover grace period alone. The event's frame must
             // still contain the text, or independently identify a button at the click.
-            return frame != null && _hover != null && _hover.Row.Contains(_down) &&
-                _hover.SameText(frame, 0.84, allowShift: true) ? _hover : Locate(frame, _down, pressed: true);
+            return frame != null && _hover != null && _hover.Row.Contains(pointer) &&
+                _hover.SameText(frame, 0.84, allowShift: true) ? _hover : Locate(frame, pointer, pressed: true);
+        }
+
+        private Target CachedHit(Point pointer, int down, int through, int? after = null)
+        {
+            Target Hit(Mat frame, int started, int finished)
+            {
+                if (frame == null || unchecked(started - through) > 0 ||
+                    (after.HasValue && unchecked(started - after.Value) <= 0)) return null;
+                int age = unchecked(finished - down);
+                return age >= -FrameLifetimeMs && age <= ClickCaptureMs ? LocatePressedButton(frame, pointer) : null;
+            }
+
+            // A capture ending on the same clock tick as the press may already
+            // show the menu closing. Only look back when the latest frame is
+            // ambiguous or later, never through a known pre-click disappearance.
+            if (unchecked(_frameTime - down) >= 0)
+            {
+                var prior = Hit(_previous, _previousStart, _previousTime);
+                if (prior != null) return prior;
+            }
+            return Hit(_frame, _frameStart, _frameTime);
         }
 
         internal void LearnConfirmed()
@@ -205,34 +227,43 @@ namespace GI_Subtitles.Services.OCR
         }
 
         // Takes ownership. Only successful captures may count towards confirmation.
-        internal void Observe(Mat frame, int captured, Point pointer, DialogueButtonLocator.Layout layout = null)
+        internal void Observe(Mat frame, int captureStarted, Point pointer,
+            DialogueButtonLocator.Layout layout = null, int? captureFinished = null)
         {
             _previous?.Dispose();
             _previous = _frame;
             _previousLayout = _layout;
+            _previousStart = _frameStart;
             _previousTime = _frameTime;
             _frame = frame;
             _layout = layout ?? DialogueButtonLocator.Detect(frame);
-            _frameTime = captured;
+            _frameStart = captureStarted;
+            _frameTime = captureFinished ?? captureStarted;
             if (Confirmed) return;
-            // A newer pre-click capture may finish layout analysis after the
-            // input event. It supersedes the cached frame, even for a closed menu.
-            if (_waitingForFrame || (_pressed != null && unchecked(captured - _downTime) <= 0 &&
-                unchecked(captured - _previousTime) > 0))
+            // A pre-click capture may finish analysis late. Only a capture that
+            // finished before the press can disprove an existing hit. A capture
+            // spanning the press may already show the menu closing.
+            int age = unchecked(_frameTime - _downTime);
+            if (_waitingForFrame || (_pressed != null && age < 0 && unchecked(_frameTime - _previousTime) > 0))
             {
-                // A capture may already have started when the input message arrived.
-                int age = unchecked(captured - _downTime);
                 if (age < -FrameLifetimeMs) return;
-                bool tooLate = age > 100 || (_upTime.HasValue && unchecked(captured - _upTime.Value) > 0);
-                if (!tooLate) _pressed = LocatePressedButton(frame);
+                // With no hit yet, a short capture overlapping the press can
+                // still supply the button even after a very fast release.
+                bool tooLate = age > ClickCaptureMs || (_upTime.HasValue && unchecked(captureStarted - _upTime.Value) > 0);
+                if (!tooLate)
+                {
+                    _pressed = LocatePressedButton(frame, _down);
+                    // The actual release can precede its WM_INPUT notification.
+                    if (_pressed != null && !_upTime.HasValue) _provisionalStart = captureStarted;
+                }
                 _waitingForFrame = !tooLate && _pressed == null;
                 if (_pressed != null && _upTime.HasValue && !_pressed.Row.Contains(_up))
                     CancelClick();
             }
             if (_pressed != null)
             {
-                if (!_upTime.HasValue || unchecked(captured - _upTime.Value) <= 0) return;
-                if (unchecked(captured - _upTime.Value) > ConfirmWithinMs)
+                if (!_upTime.HasValue || unchecked(captureStarted - _upTime.Value) <= 0) return;
+                if (unchecked(_frameTime - _upTime.Value) > ConfirmWithinMs)
                 {
                     CancelClick();
                     return;
@@ -258,7 +289,7 @@ namespace GI_Subtitles.Services.OCR
                     return;
                 }
             }
-            Hover(Locate(frame, pointer), captured);
+            Hover(Locate(frame, pointer), _frameTime);
         }
 
         private void Hover(Target target, int now)
@@ -274,14 +305,17 @@ namespace GI_Subtitles.Services.OCR
         internal bool Press(Point pointer, int timestamp)
         {
             if (pointer.X < 0 || pointer.Y < 0 || Confirmed) return false;
+            // Even a different row can be stale. Only a capture started after
+            // the first release can replace a pending selection and its voice priority.
+            bool pending = _pressed != null && _upTime.HasValue &&
+                unchecked(timestamp - _upTime.Value) <= ConfirmWithinMs;
+            var hit = CachedHit(pointer, timestamp, timestamp, pending ? _upTime : null);
+            if (pending && hit == null) return false;
+
             CancelClick();
             _down = pointer;
             _downTime = timestamp;
-            // Don't look through a newer pre-click frame in which the old menu is gone.
-            bool latest = unchecked(timestamp - _frameTime) >= 0;
-            int age = unchecked(timestamp - (latest ? _frameTime : _previousTime));
-            if (age >= 0 && age <= FrameLifetimeMs)
-                _pressed = LocatePressedButton(latest ? _frame : _previous);
+            _pressed = hit;
             _waitingForFrame = _pressed == null;
             return true;
         }
@@ -290,7 +324,19 @@ namespace GI_Subtitles.Services.OCR
         {
             if (Confirmed || !TrackingClick || _upTime.HasValue) return;
             if (pointer.X < 0 || pointer.Y < 0 || unchecked(timestamp - _downTime) < 0 ||
-                (_pressed != null && !_pressed.Row.Contains(pointer)))
+                (_provisionalStart.HasValue && unchecked(_provisionalStart.Value - timestamp) > 0))
+            {
+                CancelClick();
+                return;
+            }
+            // Both mouse messages can arrive after the capture. Only now do we
+            // know which frames started during the press, before the release.
+            if (_waitingForFrame && unchecked(_frameStart - _downTime) > 0)
+            {
+                _pressed = CachedHit(_down, _downTime, timestamp);
+                _waitingForFrame = _pressed == null;
+            }
+            if (_pressed != null && !_pressed.Row.Contains(pointer))
             {
                 CancelClick();
                 return;
@@ -305,6 +351,7 @@ namespace GI_Subtitles.Services.OCR
             _recorded = false;
             _waitingForFrame = false;
             _upTime = null;
+            _provisionalStart = null;
             _missing = 0;
             Confirmed = false;
         }
