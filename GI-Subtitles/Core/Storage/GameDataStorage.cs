@@ -18,6 +18,9 @@ namespace GI_Subtitles.Core.Storage
 
         private readonly string _root;
         private readonly string _file;
+        // Usage holds directory handles without delete sharing. Preflight requests
+        // DELETE access, so wait for the scan before taking the UI's state lock.
+        private readonly object _scanGate = new object();
         private readonly object _gate = new object();
         private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
 
@@ -56,7 +59,7 @@ namespace GI_Subtitles.Core.Storage
         }
         internal string PendingLocation => Folder(Read().Pending.Destination);
 
-        // Test hook at the persistent transaction boundaries. No production
+        // Test hook at scan and transaction boundaries. No production
         // callback is installed and recovery never depends on this delegate.
         internal Action<string> Checkpoint { get; set; }
 
@@ -136,8 +139,11 @@ namespace GI_Subtitles.Core.Storage
         // Prepare newly registered custom games as well as built-ins. If a
         // manually installed game already has local files, it follows the same
         // verified migration as existing games. Never silently adopt a collision.
-        internal bool PrepareNewGames(string[] games)
+        internal bool PrepareNewGames(string[] games) => RegisterGames(games, resumeImmediately: false);
+
+        private bool RegisterGames(string[] games, bool resumeImmediately)
         {
+            lock (_scanGate)
             lock (_gate)
             {
                 var state = Read();
@@ -155,6 +161,7 @@ namespace GI_Subtitles.Core.Storage
                     RequireUnused(Path.Combine(destination.Path, name));
                 state.Pending = Plan(additions, destination, MoveKind.Add, _root);
                 state.Save(_file);
+                if (resumeImmediately) Resume(null);
                 return true;
             }
         }
@@ -173,15 +180,25 @@ namespace GI_Subtitles.Core.Storage
                 }
                 RequireRoot(state.Active);
                 if (state.Active.Games.Contains(game, Names))
+                {
                     CheckMapping(state.Active, game, true);
-                else if (PrepareNewGames(new[] { game }))
-                    Resume(null);
+                    return;
+                }
             }
+
+            // Only a new game needs preflight. Drop _gate before waiting for
+            // _scanGate; RegisterGames rechecks the active storage state under both.
+            RegisterGames(new[] { game }, resumeImmediately: true);
         }
 
         // The language-pack page only needs logical file sizes. Do not repair
         // mappings, create folders or require migration's delete access here.
         internal GameStorageUsage ReadUsage(string[] games)
+        {
+            lock (_scanGate) return MeasureUsage(games);
+        }
+
+        private GameStorageUsage MeasureUsage(string[] games)
         {
             StorageRoot Snapshot()
             {
@@ -230,12 +247,13 @@ namespace GI_Subtitles.Core.Storage
             return new GameStorageUsage(sizes, new DriveInfo("C").AvailableFreeSpace, Folder(active), active.Local);
         }
 
-        private static long DirectoryBytes(DirectoryInfo folder)
+        private long DirectoryBytes(DirectoryInfo folder)
         {
             // Open each directory without following reparse points and keep
             // its parent in place while descending. File lengths come from
             // the directory listing even when the files are open exclusively.
             using var guard = DirectoryJunction.HoldDirectory(folder.FullName);
+            Checkpoint?.Invoke("usage-directory:" + folder.Name);
             long bytes = 0;
             foreach (var entry in folder.EnumerateFileSystemInfos())
             {
@@ -248,6 +266,7 @@ namespace GI_Subtitles.Core.Storage
 
         internal StorageReport Inspect(string[] games, string destination)
         {
+            lock (_scanGate)
             lock (_gate)
             {
                 var state = Read();
@@ -258,6 +277,7 @@ namespace GI_Subtitles.Core.Storage
 
         internal void Schedule(string[] games, string destination)
         {
+            lock (_scanGate)
             lock (_gate)
             {
                 var state = Read();

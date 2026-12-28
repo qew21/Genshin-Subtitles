@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using GI_Subtitles.Core.Storage;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -43,6 +45,66 @@ namespace GI_Test
                 }
                 Assert.IsFalse(Directory.Exists(Path.Combine(paths.Local, added)));
                 Assert.IsFalse(File.Exists(Path.Combine(paths.Local, ".game-storage.json")));
+                Assert.AreEqual(Original, Read(paths.Local, Game));
+            }
+        }
+
+        [TestMethod]
+        [DataRow("inspect")]
+        [DataRow("schedule")]
+        [DataRow("register")]
+        [Timeout(30000)]
+        public void MigrationWaitsForUsageHandlesWithoutBlockingGameSelection(string operation)
+        {
+            using (var paths = new TestFolders())
+            using (var scanning = new ManualResetEventSlim())
+            using (var release = new ManualResetEventSlim())
+            using (var started = new ManualResetEventSlim())
+            {
+                var storage = paths.Open();
+                const string added = "CustomGame";
+                if (operation == "register")
+                {
+                    storage.Schedule(Games, paths.First);
+                    storage = paths.RestartAndResume();
+                    Write(paths.Local, added, Pack, "custom");
+                }
+
+                string pausedGame = operation == "register" ? added : Game;
+                storage.Checkpoint = step =>
+                {
+                    if (step != "usage-directory:" + pausedGame) return;
+                    scanning.Set();
+                    if (!release.Wait(10000)) throw new TimeoutException("Usage scan did not resume.");
+                };
+                var usage = Task.Run(() => storage.ReadUsage(new[] { Game, added }));
+                Task request = null;
+                try
+                {
+                    Assert.IsTrue(scanning.Wait(5000));
+                    request = Task.Run(() =>
+                    {
+                        started.Set();
+                        if (operation == "inspect")
+                            Assert.AreEqual(1, storage.Inspect(Games, paths.Local).GameCount);
+                        else if (operation == "schedule")
+                            storage.Schedule(Games, paths.First);
+                        else
+                            storage.EnsureGame(added);
+                    });
+                    Assert.IsTrue(started.Wait(5000));
+                    Assert.IsFalse(request.Wait(150), "Preflight must wait for the directory handle.");
+                    storage.EnsureGame(Game);
+                    Assert.IsFalse(usage.IsCompleted, "Selecting an existing game must not wait for a scan.");
+                }
+                finally
+                {
+                    release.Set();
+                    usage.GetAwaiter().GetResult();
+                    request?.GetAwaiter().GetResult();
+                }
+                Assert.AreEqual(operation == "schedule", storage.HasPending);
+                if (operation == "register") Assert.AreEqual("custom", Read(paths.First, added));
                 Assert.AreEqual(Original, Read(paths.Local, Game));
             }
         }
