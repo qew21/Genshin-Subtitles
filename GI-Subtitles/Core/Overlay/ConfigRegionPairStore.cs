@@ -127,11 +127,6 @@ namespace GI_Subtitles.Core.Overlay
 
         public OverlayRect ReadDialogueOptionDisplay()
         {
-            if (!AllowsDialogueOptions)
-            {
-                return OverlayRect.Invalid;
-            }
-
             return ReadLayout().DialogueOptionDisplay ?? OverlayRect.Invalid;
         }
 
@@ -159,18 +154,16 @@ namespace GI_Subtitles.Core.Overlay
 
         public bool ReadDialogueOptionScan()
         {
-            if (!AllowsDialogueOptions)
-            {
-                return false;
-            }
-
-            return ReadLayout().RecognizeDialogueOptions;
+            var layout = ReadLayout();
+            return layout.RecognizeDialogueOptions &&
+                (layout.DialogueOptionScanConfigured || string.Equals(_gameName, "Genshin", StringComparison.Ordinal));
         }
 
         public void WriteDialogueOptionScan(bool enabled)
         {
             OverlayLayoutRecord layout = ReadLayout();
             layout.RecognizeDialogueOptions = enabled;
+            layout.DialogueOptionScanConfigured = true;
             WriteLayout(layout);
         }
 
@@ -201,11 +194,6 @@ namespace GI_Subtitles.Core.Overlay
             OverlayLayoutRecord layout = ReadLayout();
             layout.LegacyRegion2ReviewPairId = Math.Max(0, pairId);
             WriteLayout(layout);
-        }
-
-        private bool AllowsDialogueOptions
-        {
-            get { return string.Equals(_gameName, "Genshin", StringComparison.Ordinal); }
         }
 
         private OverlayLayoutRecord ReadLayout()

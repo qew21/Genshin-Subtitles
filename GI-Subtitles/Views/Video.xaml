@@ -98,7 +98,7 @@
                 </StackPanel>
 
                 <!-- Control buttons -->
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,10">
+                <StackPanel x:Name="RegionControls" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,10">
                     <Button Content="打开视频" x:Name="Open" Click="OpenVideo_Click" Margin="5" Padding="10,5"/>
                     <Button Content="确认区域" x:Name="Confirm" Click="ConfirmRegion_Click" Margin="5" 
                             IsEnabled="False" Padding="10,5"/>

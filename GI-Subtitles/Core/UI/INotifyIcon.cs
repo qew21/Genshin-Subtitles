@@ -103,11 +103,11 @@ namespace GI_Subtitles.Core.UI
             }
 
             // Let WinForms finish processing the menu click before disposing the tray icon.
-            app.Dispatcher.BeginInvoke(new Action(() =>
+            app.Dispatcher.BeginInvoke(new Action(async () =>
             {
                 if (!app.Dispatcher.HasShutdownStarted && !app.Dispatcher.HasShutdownFinished)
                 {
-                    app.Shutdown();
+                    await ExitCoordinator.Current.RequestAsync();
                 }
             }));
         }
@@ -539,20 +539,19 @@ namespace GI_Subtitles.Core.UI
                 string format = GetLocalizedString(resourceKey, fallback);
                 string prompt = ordinal > 0 ? string.Format(format, ordinal) : format;
                 var rect = Screenshot.Screenshot.GetRegion(prompt);
-                if (Convert.ToInt32(rect.Width) > 0 && Convert.ToInt32(rect.Height) > 0)
-                {
-                    return new OverlayRect(
-                        Convert.ToInt32(rect.TopLeft.X),
-                        Convert.ToInt32(rect.TopLeft.Y),
-                        Convert.ToInt32(rect.Width),
-                        Convert.ToInt32(rect.Height));
-                }
+                return ConvertRegionRect(rect);
             }
             catch (Exception ex)
             {
-                Console.WriteLine(ex);
+                return ReportSelectionFailure(ex);
             }
+        }
 
+        private static OverlayRect ReportSelectionFailure(Exception ex)
+        {
+            Logger.Log.Error(ex);
+            System.Windows.MessageBox.Show($"框选失败，请检查显示器布局并重试。{ex.Message}", "GI-Subtitles",
+                MessageBoxButton.OK, MessageBoxImage.Error);
             return OverlayRect.Invalid;
         }
 
@@ -583,8 +582,7 @@ namespace GI_Subtitles.Core.UI
             }
             catch (Exception ex)
             {
-                Console.WriteLine(ex);
-                return OverlayRect.Invalid;
+                return ReportSelectionFailure(ex);
             }
         }
 

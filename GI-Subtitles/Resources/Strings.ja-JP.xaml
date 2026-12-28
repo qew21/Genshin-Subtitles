@@ -20,6 +20,10 @@
     <sys:String x:Key="Local_File_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">ローカルファイル情報</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">リポジトリ情報</sys:String>
     <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">最終更新：</sys:String>
+    <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">ダウンロードが遅い場合は、</sys:String>
+    <sys:String x:Key="Download_Quark" xmlns:sys="clr-namespace:System;assembly=mscorlib">Quark ドライブ</sys:String>
+    <sys:String x:Key="Download_Install" xmlns:sys="clr-namespace:System;assembly=mscorlib">から対象ゲームの言語パックをダウンロードし、中のファイルを以下のフォルダーに保存してください。</sys:String>
+    <sys:String x:Key="Link_OpenFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} を開けませんでした</sys:String>
     <sys:String x:Key="Download_Input_Lang" xmlns:sys="clr-namespace:System;assembly=mscorlib">入力言語をダウンロード：</sys:String>
     <sys:String x:Key="Download_Output_Lang" xmlns:sys="clr-namespace:System;assembly=mscorlib">出力言語をダウンロード：</sys:String>
     <sys:String x:Key="Download_AutoResolved" xmlns:sys="clr-namespace:System;assembly=mscorlib">リポジトリから自動検出（{0}）</sys:String>
@@ -27,7 +31,8 @@
 
     <sys:String x:Key="Status_Loading" xmlns:sys="clr-namespace:System;assembly=mscorlib">データ読み込み中……</sys:String>
 
-    <sys:String x:Key="Btn_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">同期</sys:String>
+    <sys:String x:Key="Btn_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">更新日を確認</sys:String>
+    <sys:String x:Key="RepositoryDateUnavailable" xmlns:sys="clr-namespace:System;assembly=mscorlib">更新日を取得できません。リポジトリの URL とネットワーク接続を確認してください。</sys:String>
     <sys:String x:Key="Btn_Download_All" xmlns:sys="clr-namespace:System;assembly=mscorlib">データ取得</sys:String>
     <sys:String x:Key="Btn_Download_Input" xmlns:sys="clr-namespace:System;assembly=mscorlib">入力を取得</sys:String>
     <sys:String x:Key="Btn_Download_Output" xmlns:sys="clr-namespace:System;assembly=mscorlib">出力を取得</sys:String>
@@ -39,7 +44,7 @@
     <sys:String x:Key="Btn_Save" xmlns:sys="clr-namespace:System;assembly=mscorlib">保存</sys:String>
     <sys:String x:Key="Btn_ResetDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">黙諾</sys:String>
 
-    <sys:String x:Key="Help_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">リモートリポジトリと同期して、最新の言語パックとメタデータを取得します。</sys:String>
+    <sys:String x:Key="Help_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">選択したゲームの言語パックの最終更新日時を確認します。ファイルのダウンロードは行いません。</sys:String>
     <sys:String x:Key="Help_Download_All" xmlns:sys="clr-namespace:System;assembly=mscorlib">現在の設定に基づいて、認識言語、出力言語、および有効な場合は第2出力言語をまとめてダウンロードします。</sys:String>
     <sys:String x:Key="Help_Download_Input" xmlns:sys="clr-namespace:System;assembly=mscorlib">現在の「認識言語」の言語パックまたは語彙リソースをダウンロードします。</sys:String>
     <sys:String x:Key="Help_Download_Output" xmlns:sys="clr-namespace:System;assembly=mscorlib">現在の「出力言語」の翻訳/置換リソースをダウンロードします。</sys:String>
@@ -191,7 +196,9 @@
     <sys:String x:Key="Config_RecognizeDarkScreenSubtitles" xmlns:sys="clr-namespace:System;assembly=mscorlib">暗転字幕を認識</sys:String>
     <sys:String x:Key="Config_RecognizeDarkScreenSubtitles_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">暗転シーンで原文字幕の横長領域を検出して翻訳を表示します。固定表示区が未設定の場合、翻訳は検出帯に追従します。領域ペアや会話選択肢の認識とは別機能です。</sys:String>
     <sys:String x:Key="Config_RecognizeDialogueOptions" xmlns:sys="clr-namespace:System;assembly=mscorlib">会話選択肢を認識</sys:String>
-    <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">会話選択肢を自動検出し、マウスで選んだ項目を翻訳して AI 音声を再生します。</sys:String>
+    <sys:String x:Key="Config_DialogueOptionsPendingGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">「Apply」でゲームを切り替えてから、会話選択肢の認識を設定してください。</sys:String>
+    <sys:String x:Key="Config_DialogueOptionsUnsupported" xmlns:sys="clr-namespace:System;assembly=mscorlib">このゲームの前面ウィンドウを特定できないため、会話選択肢の認識は利用できません。</sys:String>
+    <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">このゲームが最前面にあるときだけ認識します。選択肢にマウスを合わせると翻訳を表示します。すぐにクリックすることもできます。音声が有効な場合は選択が確定したときだけ読み上げます。&#10;確定した選択から選択肢の位置や見た目を学習し、特徴の集計結果だけを端末に保存します。画面やマウスの軌跡は保存しません。オフにすると、このゲームの学習データが消去されます。</sys:String>
     <sys:String x:Key="ExtraPath_BoxDisplay" xmlns:sys="clr-namespace:System;assembly=mscorlib">表示区を枠選</sys:String>
     <sys:String x:Key="ExtraPath_ClearDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">既定に戻す</sys:String>
     <sys:String x:Key="ExtraPath_DialogueFollowVoicePrimary" xmlns:sys="clr-namespace:System;assembly=mscorlib">音声ソースに追従</sys:String>
@@ -358,4 +365,25 @@ If we leave before sunrise, we should reach the old observatory by nightfall.</s
     <sys:String x:Key="Config_CaptureDwm" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM ゲームウィンドウ（既定）</sys:String>
     <sys:String x:Key="Config_CaptureLegacy" xmlns:sys="clr-namespace:System;assembly=mscorlib">画面キャプチャ（従来方式）</sys:String>
     <sys:String x:Key="Config_CaptureHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM は枠を表示せずゲームウィンドウを取得します。互換性に問題がある場合は従来方式に切り替えてください。従来方式ではゲームに重なる他のウィンドウも映ります。変更はすぐに反映されます。</sys:String>
+    <sys:String x:Key="Hotkey_9007_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">直前に一致した字幕を保存</sys:String>
+    <sys:String x:Key="Favorites_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入り</sys:String>
+    <sys:String x:Key="Favorites_Add" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入りに追加</sys:String>
+    <sys:String x:Key="Favorites_None" xmlns:sys="clr-namespace:System;assembly=mscorlib">一致した字幕はまだありません</sys:String>
+    <sys:String x:Key="Favorites_Saved" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入りに追加しました</sys:String>
+    <sys:String x:Key="Favorites_Exists" xmlns:sys="clr-namespace:System;assembly=mscorlib">保存済みです</sys:String>
+    <sys:String x:Key="Favorites_Error" xmlns:sys="clr-namespace:System;assembly=mscorlib">保存できません。お気に入りのデータベースまたはログをご確認ください。</sys:String>
+    <sys:String x:Key="Favorites_Search" xmlns:sys="clr-namespace:System;assembly=mscorlib">原文・訳文・ゲームで検索</sys:String>
+    <sys:String x:Key="Favorites_Games" xmlns:sys="clr-namespace:System;assembly=mscorlib">すべてのゲーム</sys:String>
+    <sys:String x:Key="Favorites_Pairs" xmlns:sys="clr-namespace:System;assembly=mscorlib">すべての言語ペア</sys:String>
+    <sys:String x:Key="Favorites_Empty" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入りはまだありません</sys:String>
+    <sys:String x:Key="Favorites_EmptyHint" xmlns:sys="clr-namespace:System;assembly=mscorlib">ショートカット、アクティビティログ、テキスト検索から字幕を追加できます。</sys:String>
+    <sys:String x:Key="Favorites_NoResults" xmlns:sys="clr-namespace:System;assembly=mscorlib">該当するお気に入りがありません</sys:String>
+    <sys:String x:Key="Favorites_Reset" xmlns:sys="clr-namespace:System;assembly=mscorlib">絞り込みを解除</sys:String>
+    <sys:String x:Key="Favorites_Copy" xmlns:sys="clr-namespace:System;assembly=mscorlib">両方をコピー</sys:String>
+    <sys:String x:Key="Favorites_Copied" xmlns:sys="clr-namespace:System;assembly=mscorlib">原文と訳文をコピーしました</sys:String>
+    <sys:String x:Key="Favorites_Remove" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入りから削除</sys:String>
+    <sys:String x:Key="Favorites_Confirm" xmlns:sys="clr-namespace:System;assembly=mscorlib">この字幕をお気に入りから削除しますか？</sys:String>
+    <sys:String x:Key="Favorites_Count" xmlns:sys="clr-namespace:System;assembly=mscorlib">{1} 件中 {0} 件を表示</sys:String>
+    <sys:String x:Key="Favorites_Recent" xmlns:sys="clr-namespace:System;assembly=mscorlib">新しい順</sys:String>
+    <sys:String x:Key="Favorites_Retry" xmlns:sys="clr-namespace:System;assembly=mscorlib">再読み込み</sys:String>
 </ResourceDictionary>

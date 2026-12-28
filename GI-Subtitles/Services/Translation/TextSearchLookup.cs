@@ -11,7 +11,9 @@ namespace GI_Subtitles.Services.Translation
     public sealed class TextSearchLookup
     {
         private static readonly object CacheLock = new object();
-        private static readonly object LoadLock = new object();
+        // Search, live matching and pack installation share the derived maps
+        // on disk. All three acquire this gate on a worker thread.
+        internal static readonly object LoadLock = new object();
         private static readonly LRUCache<string, CachedMatcher> Matchers =
             new LRUCache<string, CachedMatcher>(2);
         private readonly string _dataDirectory;

@@ -147,6 +147,7 @@
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </ApplicationDefinition>
+    <Compile Include="Core\UI\ExitCoordinator.cs" />
     <Compile Include="Core\UI\UiLanguageResources.cs" />
     <Compile Include="Core\Screen\FrameCaptureBatch.cs" />
     <Compile Include="Core\Overlay\PipelineDiagnostics.cs" />
@@ -157,6 +158,7 @@
     <Compile Include="Views\SettingsWindow.SubtitlePreview.cs" />
     <Compile Include="Core\Overlay\GameAutoRecognition.cs" />
     <Compile Include="Views\MainWindow.AutoRecognition.cs" />
+    <Compile Include="Views\MainWindow.DialoguePointer.cs" />
     <Compile Include="Core\Config\Config.cs" />
     <Compile Include="Core\Config\IConfigMap.cs" />
     <Compile Include="Core\Config\AppConfigMap.cs" />
@@ -199,13 +201,22 @@
     <Compile Include="Common\StoryTextMapSource.cs" />
     <Compile Include="Common\SilverPalaceTextMapSource.cs" />
     <Compile Include="Common\WutheringTextMapSource.cs" />
+    <Compile Include="Core\Favorites\FavoriteStore.cs" />
     <Compile Include="Core\Input\HotkeySettings.cs" />
+    <Compile Include="Core\Input\DialoguePointerInput.cs" />
     <Compile Include="Models\GameConfig.cs" />
     <Compile Include="Models\GameConfigStore.cs" />
     <Compile Include="Models\GameMetadata.cs" />
     <Compile Include="Services\OCR\ImageProcessor.cs" />
+    <Compile Include="Services\OCR\OcrModels.cs" />
     <Compile Include="Services\Audio\LocalVoiceFileResolver.cs" />
     <Compile Include="Services\OCR\DialogueOptionDetector.cs" />
+    <Compile Include="Services\OCR\DialogueButtonLocator.cs" />
+    <Compile Include="Services\OCR\DialogueChoiceArea.cs" />
+    <Compile Include="Services\OCR\PlainChoiceLocator.cs" />
+    <Compile Include="Services\OCR\DialogueChoicePatterns.cs" />
+    <Compile Include="Services\OCR\DialogueChoiceTracker.cs" />
+    <Compile Include="Services\OCR\DialogueOptionSnapshot.cs" />
     <Compile Include="Services\OCR\DarkScreenSubtitleDetector.cs" />
     <Compile Include="Core\UI\INotifyIcon.cs" />
     <Compile Include="Services\Translation\OptimizedMatcher.cs" />
@@ -228,6 +239,9 @@
     </Compile>
     <Compile Include="Views\SettingsWindow.xaml.cs">
       <DependentUpon>Views\SettingsWindow.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\FavoritesWindow.xaml.cs">
+      <DependentUpon>FavoritesWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="Views\TextSearchWindow.xaml.cs">
       <DependentUpon>Views\TextSearchWindow.xaml</DependentUpon>
@@ -272,6 +286,7 @@
       <DependentUpon>Views\MainWindow.xaml</DependentUpon>
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="Views\OverlayGeometry.cs" />
     <Compile Include="Views\OverlayHintChrome.cs" />
     <Compile Include="Views\ActivityLogResultTagColors.cs" />
     <Page Include="Resources\Strings.en-US.xaml">
@@ -293,6 +308,10 @@
     <Page Include="Views\SettingsWindow.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="Views\FavoritesWindow.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
     </Page>
     <Page Include="Views\TextSearchWindow.xaml">
       <SubType>Designer</SubType>

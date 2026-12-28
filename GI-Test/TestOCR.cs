@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using GI_Subtitles.Views;
 using GI_Subtitles.Common;
+using GI_Subtitles.Services.OCR;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json;
 using OpenCvSharp;
@@ -103,6 +104,60 @@ namespace GI_Test
                     "Rec/V6/PP-OCRv6_tiny_rec_infer/slim.onnx"
                 },
                 actualModels);
+        }
+
+        [TestMethod]
+        public void AppliedOcrLanguageSwitchKeepsInflightModelsAndCachesSeparate()
+        {
+            int loads = 0;
+            using (var models = new OcrModels(input =>
+            {
+                loads++;
+                return SettingsWindow.LoadEngine(input, "V6", OCRExecutionProvider.Cpu);
+            }))
+            {
+                var chinese = models.Get("CHS");
+                var japanese = models.Get("JP");
+                Assert.AreEqual("V6-Tiny-Det+V4-JP-Rec", japanese.Engine.ModelVersionName);
+                Assert.AreEqual("V6", chinese.Engine.ModelVersionName);
+                chinese.Regions["same pixels"] = "late Chinese result";
+                chinese.Subtitles["same pixels"] = "late subtitle";
+                Assert.IsFalse(japanese.Regions.TryGetValue("same pixels", out _));
+                Assert.IsFalse(japanese.Subtitles.TryGetValue("same pixels", out _));
+                Assert.AreSame(chinese, models.Get("CHS"));
+                Assert.AreSame(chinese, models.Get("EN"));
+                Assert.AreSame(chinese, models.Get("CHT"));
+                Assert.AreSame(japanese, models.Get("JP"));
+                Assert.AreEqual(2, loads);
+            }
+        }
+
+        [TestMethod]
+        public void MissingRecognizerCanBeRetriedWithoutLosingTheRunningEngine()
+        {
+            bool missing = true;
+            using (var models = new OcrModels(input => input == "JP" && missing
+                ? throw new FileNotFoundException("JP model")
+                : SettingsWindow.LoadEngine(input, "V6", OCRExecutionProvider.Cpu)))
+            {
+                var running = models.Get("CHS");
+                Assert.ThrowsExactly<FileNotFoundException>(() => models.Get("JP"));
+                Assert.AreSame(running, models.Get("CHS"));
+                missing = false;
+                Assert.AreEqual("V6-Tiny-Det+V4-JP-Rec", models.Get("JP").Engine.ModelVersionName);
+            }
+        }
+
+        [TestMethod]
+        public void DraftLanguageAndGameMismatchOnlyBlocksDraftTools()
+        {
+            var applied = new SettingsWindow.MatchSelection("StarRail", "CHS", "EN", "JP");
+            string[] outputs = { "EN", "JP" };
+            Assert.IsTrue(applied.MatchesDraft("StarRail", "CHS", outputs));
+            Assert.IsFalse(applied.MatchesDraft("Genshin", "CHS", outputs));
+            Assert.IsFalse(applied.MatchesDraft("StarRail", "JP", outputs));
+            Assert.IsFalse(applied.MatchesDraft("StarRail", "CHS", new[] { "JP", "EN" }));
+            Assert.IsTrue(applied.IsCurrent(applied, "StarRail"));
         }
 
         [TestMethod]

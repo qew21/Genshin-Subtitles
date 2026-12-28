@@ -362,6 +362,7 @@ namespace GI_Test
         {
             DateTime now = new DateTime(2026, 9, 10, 13, 0, 0, DateTimeKind.Utc);
             LiveOverlaySession session = CreateSession(1, () => now);
+            session.SetDialogueOptionScan(true);
             session.SetSubtitleIdleTimeoutSeconds(2);
             session.StartRecognition();
 

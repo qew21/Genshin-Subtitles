@@ -265,7 +265,9 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="{DynamicResource TextSearch_Results}" FontSize="16"
+                    <Button HorizontalAlignment="Right" Margin="0,0,0,8" Style="{StaticResource ModernButton}"
+                            Content="{DynamicResource Favorites_Title}" Click="OpenFavorites_Click"/>
+                    <TextBlock Grid.Row="0" HorizontalAlignment="Left" Text="{DynamicResource TextSearch_Results}" FontSize="16"
                                FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,10"/>
                     <Grid Grid.Row="1">
                         <DataGrid x:Name="ResultsGrid" ItemsSource="{Binding Results}"
@@ -284,6 +286,17 @@
                                                     ElementStyle="{StaticResource WrappedResultText}"/>
                                 <DataGridTextColumn x:Name="TargetTextColumn" Header="{DynamicResource TextSearch_ColumnTranslation}" Binding="{Binding Translation}" Width="1.25*"
                                                     ElementStyle="{StaticResource WrappedResultText}"/>
+                                <DataGridTemplateColumn Width="52">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Button Content="☆" FontSize="20" Width="34" Padding="0"
+                                                    Style="{StaticResource ModernButton}" IsEnabled="{Binding CanFavorite}"
+                                                    ToolTip="{DynamicResource Favorites_Add}"
+                                                    AutomationProperties.Name="{DynamicResource Favorites_Add}"
+                                                    Click="SaveResult_Click"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                             </DataGrid.Columns>
                         </DataGrid>
                         <StackPanel x:Name="EmptyResultsPanel" HorizontalAlignment="Stretch" VerticalAlignment="Center"

@@ -13,10 +13,30 @@ namespace Screenshot
         {
             InitializeComponent();
 
-            Loaded += (s, e) => Activate();
+            Loaded += (s, e) => { if (ShowActivated) Activate(); };
         }
 
         public Rect? SelectedRegion { get; private set; }
+        internal Rect? SelectedPixels { get; private set; }
+
+        // Convert while the HWND still exists. The primary monitor's DPI may
+        // differ from that of this spanning window.
+        internal Rect ToScreenPixels(Rect local)
+        {
+            local.Intersect(new Rect(RenderSize));
+            if (local.IsEmpty || local.Width <= 0 || local.Height <= 0) return Rect.Empty;
+            var a = PointToScreen(local.TopLeft);
+            var b = PointToScreen(local.BottomRight);
+            return new Rect(new Point(Math.Round(a.X), Math.Round(a.Y)),
+                new Point(Math.Round(b.X), Math.Round(b.Y)));
+        }
+
+        internal void PlacePrompt(System.Drawing.Rectangle monitor)
+        {
+            var origin = PointFromScreen(new Point(monitor.Left, monitor.Top));
+            Canvas.SetLeft(PromptPanel, origin.X + 32);
+            Canvas.SetTop(PromptPanel, origin.Y + 32);
+        }
 
         public string Prompt
         {
@@ -81,6 +101,7 @@ namespace Screenshot
             }
 
             SelectedRegion = new Rect(_selectionStartPos.Value, e.GetPosition(this));
+            SelectedPixels = ToScreenPixels(SelectedRegion.Value);
 
             _selectionStartPos = null;
 

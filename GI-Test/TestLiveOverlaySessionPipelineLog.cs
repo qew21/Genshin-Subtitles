@@ -198,6 +198,7 @@ namespace GI_Test
         {
             DateTime now = new DateTime(2026, 9, 5, 12, 3, 0, DateTimeKind.Utc);
             LiveOverlaySession session = CreateSessionWithPairs(1, () => now);
+            session.SetDialogueOptionScan(true);
             OverlayRect band = new OverlayRect(40, 80, 400, 60);
 
             session.Beat(
@@ -241,6 +242,7 @@ namespace GI_Test
         public void DialogueChoice_IsLoggedEvenWhenOverlayEchoIsOmitted()
         {
             LiveOverlaySession session = CreateSessionWithPairs(1);
+            session.SetDialogueOptionScan(true);
             session.DeletePair(session.Pairs[0].Id);
             Assert.AreEqual(0, session.VoicePrimaryId);
 

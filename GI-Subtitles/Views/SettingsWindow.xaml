@@ -494,13 +494,15 @@
                                          HorizontalContentAlignment="Stretch"
                                          ItemContainerStyle="{StaticResource OutputSelectorItemStyle}">
                                 </ListBox>
-                                <Button x:Name="OutputConfirmButton"
-                                        Content="Apply"
-                                        Width="70"
-                                        Height="30"
-                                        Margin="8,0,0,0"
-                                        Click="OutputConfirmButton_Click"
-                                        IsEnabled="False"/>
+                                <Border x:Name="OutputApplyHost">
+                                    <Button x:Name="OutputConfirmButton"
+                                            Content="Apply"
+                                            Width="70"
+                                            Height="30"
+                                            Margin="8,0,0,0"
+                                            Click="OutputConfirmButton_Click"
+                                            IsEnabled="False"/>
+                                </Border>
                             </StackPanel>
                         </WrapPanel>
                         </Border>
@@ -533,13 +535,15 @@
                                     </TextBlock>
                                     <DockPanel Margin="0,4,0,0" LastChildFill="True">
                                         <CheckBox x:Name="DownloadInputCheckBox"
+                                                  IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}"
                                                   Content="{DynamicResource Download_Input_Lang}"
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="InputLangDownloadUrl" Style="{StaticResource LinkTextBox}" Text="" 
                                                  IsReadOnly="True"
                                                  ToolTip="Click to copy URL"/>
                                     </DockPanel>
-                                    <DockPanel Margin="0,4,0,0" LastChildFill="True">
+                                    <DockPanel Margin="0,4,0,0" LastChildFill="True"
+                                               IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}">
                                         <CheckBox x:Name="DownloadOutputCheckBox"
                                                   Content="{DynamicResource Download_Output_Lang}"
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
@@ -550,12 +554,26 @@
                                     <!-- Optional second output language download link (when multi-output is enabled) -->
                                     <DockPanel x:Name="SecondOutputDownloadPanel" Margin="0,4,0,0" LastChildFill="True">
                                         <CheckBox x:Name="DownloadOutput2CheckBox"
+                                                  IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}"
                                                   Content="{DynamicResource Download_Output_Lang}"
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="OutputLangDownloadUrl2" Style="{StaticResource LinkTextBox}" Text="" 
                                                  IsReadOnly="True"
                                                  ToolTip="Click to copy URL"/>
                                     </DockPanel>
+                                    <TextBlock Style="{StaticResource SecondaryText}" Margin="0,8,0,0">
+                                        <Run Text="{DynamicResource Download_Slow}"/>
+                                        <Hyperlink NavigateUri="https://pan.quark.cn/s/46979de9d089?pwd=uJqw"
+                                                   RequestNavigate="Hyperlink_RequestNavigate" Foreground="{StaticResource AccentBrush}">
+                                            <Run Text="{DynamicResource Download_Quark}"/>
+                                        </Hyperlink>
+                                        <Run Text="{DynamicResource Download_Install}"/>
+                                    </TextBlock>
+                                    <TextBlock TextWrapping="Wrap" Margin="0,3,0,0">
+                                        <Hyperlink Click="LanguagePackFolder_Click" Foreground="{StaticResource AccentBrush}">
+                                            <Run x:Name="LanguagePackFolderPath"/>
+                                        </Hyperlink>
+                                    </TextBlock>
                                 </StackPanel>
                             </GroupBox>
                         </StackPanel>
@@ -574,13 +592,14 @@
 
                         <!-- Action buttons -->
                         <WrapPanel Grid.Row="2" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Button x:Name="SyncButton" Style="{StaticResource PrimaryButton}" 
+                            <Button x:Name="SyncButton" Style="{StaticResource PrimaryButton}"
                                     Content="{DynamicResource Btn_Sync}" Click="SyncButton_Click"
                                     ToolTip="{DynamicResource Help_Sync}"/>
                             <Button x:Name="DownloadButton" Style="{StaticResource PrimaryButton}"
                                     Content="{DynamicResource Btn_Download_All}" Click="DownloadButton_Click"
                                     ToolTip="{DynamicResource Help_Download_All}"/>
                             <Button x:Name="RestartButton" Style="{StaticResource PrimaryButton}"
+                                    IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}"
                                     Content="{DynamicResource Btn_Restart}" Click="RestartButton_Click"
                                     ToolTip="{DynamicResource Help_Restart}"/>
                             <Button x:Name="VideoButton" Style="{StaticResource PrimaryButton}"
@@ -592,6 +611,8 @@
                             <Button x:Name="TextSearchButton" Style="{StaticResource PrimaryButton}"
                                     Content="{DynamicResource Btn_TextSearch}" Click="TextSearch_Click"
                                     ToolTip="{DynamicResource TextSearch_Description}"/>
+                            <Button Style="{StaticResource PrimaryButton}" Click="Favorites_Click"
+                                    Content="{DynamicResource Favorites_Title}"/>
                         </WrapPanel>
                     </Grid>
                 </ScrollViewer>
@@ -618,6 +639,7 @@
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                                                     Margin="10,0,0,0">
                                             <CheckBox Content="Ctrl" IsChecked="{Binding IsCtrl}" Margin="0,0,12,0"/>
+                                            <CheckBox Content="Alt" IsChecked="{Binding IsAlt}" Margin="0,0,12,0"/>
                                             <CheckBox Content="Shift" IsChecked="{Binding IsShift}" Margin="0,0,12,0"/>
                                             <ComboBox ItemsSource="{Binding AvailableKeys}" SelectedItem="{Binding SelectedKey}"
                                                       Width="86"/>
@@ -1003,13 +1025,21 @@
                                     </StackPanel>
 
                                     <StackPanel Grid.Column="1" Margin="18,0,0,0">
+                                        <TextBlock x:Name="DialogueOptionPendingGameHint" Visibility="Collapsed"
+                                                   Text="{DynamicResource Config_DialogueOptionsPendingGame}"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,6"/>
                                         <StackPanel x:Name="DialogueOptionScanPanel">
                                             <CheckBox x:Name="RecognizeDialogueOptionsCheckBox"
                                                       Checked="RecognizeDialogueOptionsCheckBox_Checked"
                                                       Unchecked="RecognizeDialogueOptionsCheckBox_Checked"
                                                       Content="{DynamicResource Config_RecognizeDialogueOptions}"
-                                                      ToolTip="{DynamicResource Config_RecognizeDialogueOptions_Tooltip}"
-                                                      Margin="0,0,0,6"/>
+                                                      ToolTipService.ShowDuration="18000"
+                                                      Margin="0,0,0,6">
+                                                <CheckBox.ToolTip>
+                                                    <TextBlock Text="{DynamicResource Config_RecognizeDialogueOptions_Tooltip}"
+                                                               MaxWidth="360" TextWrapping="Wrap"/>
+                                                </CheckBox.ToolTip>
+                                            </CheckBox>
                                             <StackPanel x:Name="DialogueOptionDisplayRow" Margin="22,0,0,4" Visibility="Collapsed">
                                                 <TextBlock x:Name="DialogueOptionDisplayStatus" Margin="0,0,0,4" TextWrapping="Wrap"
                                                            Foreground="{StaticResource TextSecondaryBrush}"/>

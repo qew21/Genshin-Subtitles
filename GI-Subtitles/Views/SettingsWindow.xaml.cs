@@ -40,8 +40,10 @@ using Microsoft.Win32;
 using GI_Subtitles.Core.Config;
 using GI_Subtitles.Core.Input;
 using GI_Subtitles.Core.Overlay;
+using GI_Subtitles.Core.Screen;
 using GI_Subtitles.Core.UI;
 using GI_Subtitles.Models;
+using GI_Subtitles.Services.OCR;
 using GI_Subtitles.Services.Translation;
 using GI_Subtitles.Services.Video;
 using GI_Subtitles.Common;
@@ -81,7 +83,10 @@ namespace GI_Subtitles.Views
         readonly Stopwatch sw = new Stopwatch();
         readonly static string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GI-Subtitles");
         readonly string outpath = Path.Combine(dataDir, "out");
-        public PaddleOCREngine engine;
+        private readonly OcrModels _models = new OcrModels(input => LoadEngine(input));
+        internal OcrModels.Model ActiveOcr { get; private set; }
+        internal bool EngineLoadFailed { get; private set; }
+        public PaddleOCREngine engine => ActiveOcr?.Engine;
         private Bitmap bitmap;
         double Scale = 1;
         INotifyIcon notifyIcon;
@@ -130,10 +135,16 @@ namespace GI_Subtitles.Views
         private ObservableCollection<HotkeyViewModel> _hotkeys;
         private bool REAL_CLOSE = false;
         public OptimizedMatcher Matcher;
-        private string _readyMatchGame, _readyMatchInput, _readyMatchOutput, _readyMatchOutput2;
-        public bool IsLiveMatchDataReady => Matcher != null && contentDict.Count > 0 && !IsDataIncomplete &&
-            _readyMatchGame == Game && _readyMatchGame == _overlaySession.AppliedGame && _readyMatchInput == InputLanguage &&
-            _readyMatchOutput == OutputLanguage && _readyMatchOutput2 == OutputLanguage2;
+        // Selector changes are drafts. Only Apply replaces this snapshot, including
+        // when switching back to the same game while an earlier load is in flight.
+        private MatchSelection _appliedMatch;
+        // Matcher and ActiveOcr are published together for the applied selection.
+        // Editing a dropdown or the draft's repair warning must not stop live OCR.
+        public bool IsLiveMatchDataReady => engine != null && Matcher != null && contentDict.Count > 0 &&
+            _appliedMatch.Game == _overlaySession.AppliedGame;
+        private bool IsToolDataReady => IsLiveMatchDataReady && !IsDataIncomplete &&
+            _appliedMatch.MatchesDraft(Game, InputLanguage,
+                OutputSelector.SelectedItems.Cast<string>().Select(name => OutputLanguages[name]));
 
         public void SetAutoRecognitionStatus(string key)
         {
@@ -206,6 +217,7 @@ namespace GI_Subtitles.Views
             _version = version;
             _mainWindow = mainWindow;
             _overlaySession = overlaySession;
+            _appliedMatch = new MatchSelection(Game, InputLanguage, OutputLanguage, OutputLanguage2);
             _mainWindow.DebugSamplingOverlayEnabledChanged += MainWindow_DebugSamplingOverlayEnabledChanged;
             Closed += (sender, args) =>
                 _mainWindow.DebugSamplingOverlayEnabledChanged -= MainWindow_DebugSamplingOverlayEnabledChanged;
@@ -287,12 +299,14 @@ namespace GI_Subtitles.Views
             _isInitializingOutputSelection = false;
             OutputConfirmButton.IsEnabled = false;
 
+            bool unavailable = !IsLanguageSelectableForGame(Game, InputLanguage) ||
+                !IsLanguageSelectableForGame(Game, OutputLanguage) ||
+                (!string.IsNullOrEmpty(OutputLanguage2) && !IsLanguageSelectableForGame(Game, OutputLanguage2));
+            ReadDraftOutputs();
             CaptureDownloadSelectionBaseline();
             DisplayLocalFileDates();
             UpdateDefaultDownloadSelections();
-            if (!IsLanguageSelectableForGame(Game, InputLanguage) ||
-                !IsLanguageSelectableForGame(Game, OutputLanguage) ||
-                (!string.IsNullOrEmpty(OutputLanguage2) && !IsLanguageSelectableForGame(Game, OutputLanguage2)))
+            if (unavailable)
             {
                 ShowUnavailableLanguage(Game);
             }
@@ -303,10 +317,7 @@ namespace GI_Subtitles.Views
             {
                 Status.Content = $"Loaded {contentDict.Count} key-values";
             }
-            if (!Directory.Exists(Path.Combine(dataDir, Game)))
-            {
-                Directory.CreateDirectory(Path.Combine(dataDir, Game));
-            }
+            PrepareLanguagePackFolder();
             notifyIcon = notify;
             DataContext = this;
 
@@ -397,7 +408,7 @@ namespace GI_Subtitles.Views
                     return;
                 }
 
-                ShowDialog();
+                ShowSettingsDialog(this);
             };
 
             if (Dispatcher.CheckAccess())
@@ -407,6 +418,49 @@ namespace GI_Subtitles.Views
             else
             {
                 Dispatcher.Invoke(open);
+            }
+        }
+
+        internal static void ShowSettingsDialog(Window dialog)
+        {
+            // ShowDialog disables every visible window on this dispatcher. The
+            // modeless tools must stay usable across settings sessions.
+            var tools = System.Windows.Application.Current.Windows.OfType<Window>()
+                .Where(w => (w is FavoritesWindow || w is TextSearchWindow || w is ActivityLogWindow) && w.IsVisible)
+                .ToArray();
+            bool restored = false;
+            void RestoreTools()
+            {
+                if (restored) return;
+                restored = true;
+                foreach (Window tool in tools)
+                {
+                    if (tool.IsVisible || !tool.IsLoaded) continue;
+                    bool activate = tool.ShowActivated;
+                    try
+                    {
+                        tool.ShowActivated = false;
+                        tool.Show();
+                    }
+                    finally { tool.ShowActivated = activate; }
+                }
+            }
+
+            void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+            {
+                if (dialog.IsVisible) RestoreTools();
+            }
+
+            dialog.IsVisibleChanged += OnVisibilityChanged;
+            try
+            {
+                foreach (Window tool in tools) tool.Hide();
+                dialog.ShowDialog();
+            }
+            finally
+            {
+                dialog.IsVisibleChanged -= OnVisibilityChanged;
+                RestoreTools();
             }
         }
 
@@ -864,7 +918,8 @@ namespace GI_Subtitles.Views
 
         public async Task Load()
         {
-            await CheckDataAsync();
+            // Startup calls Load from a worker. Keep snapshots and publication on the UI thread.
+            await Dispatcher.InvokeAsync(() => CheckDataAsync()).Task.Unwrap();
         }
 
         private void LoadSupportedGames()
@@ -1064,6 +1119,10 @@ namespace GI_Subtitles.Views
             MigrateLanguageMappings(gameName, configPath);
 
             repoUrl = _currentGameConfig.RepoUrl;
+            SyncButton.IsEnabled = !string.IsNullOrWhiteSpace(repoUrl);
+            if (SyncButton.IsEnabled) RepoModifiedDate.Text = string.Empty;
+            else RepoModifiedDate.SetResourceReference(System.Windows.Controls.TextBlock.TextProperty,
+                "RepositoryDateUnavailable");
         }
 
         private void MigrateLanguageMappings(string gameName, string configPath)
@@ -1269,17 +1328,19 @@ namespace GI_Subtitles.Views
 
             bool useTextMapCatalog = HasCompleteTextMapCatalog(_currentGameConfig);
             string inputMappedLanguage = GetMappedLanguageLabel(InputLanguage);
-            string outputMappedLanguage = GetMappedLanguageLabel(OutputLanguage);
             SetDownloadUrlTextBox(
                 InputLangDownloadUrl,
                 useTextMapCatalog ? null : _currentGameConfig.GetDownloadUrl(InputLanguage, true),
                 useTextMapCatalog,
                 inputMappedLanguage);
-            SetDownloadUrlTextBox(
-                OutputLangDownloadUrl,
-                useTextMapCatalog ? null : _currentGameConfig.GetDownloadUrl(OutputLanguage, false),
-                useTextMapCatalog,
-                outputMappedLanguage);
+            if (string.IsNullOrEmpty(OutputLanguage))
+                SetDownloadUrlTextBox(OutputLangDownloadUrl, string.Empty, false, string.Empty);
+            else
+                SetDownloadUrlTextBox(
+                    OutputLangDownloadUrl,
+                    useTextMapCatalog ? null : _currentGameConfig.GetDownloadUrl(OutputLanguage, false),
+                    useTextMapCatalog,
+                    GetMappedLanguageLabel(OutputLanguage));
 
             if (!string.IsNullOrEmpty(OutputLanguage2))
             {
@@ -1355,6 +1416,7 @@ namespace GI_Subtitles.Views
                     bool unavailable = !IsLanguageSelectableForGame(newValue, InputLanguage) ||
                         selectedOutputNames.Any(name => !IsLanguageSelectableForGame(newValue, OutputLanguages[name]));
                     Game = newValue;
+                    RefreshDialogueOptionAvailability();
                     LoadGameConfig(Game);
                     RefreshLanguageOptionsForGame(Game, selectedOutputNames);
 
@@ -1363,10 +1425,7 @@ namespace GI_Subtitles.Views
                         ShowUnavailableLanguage(Game);
                     }
 
-                    if (!Directory.Exists(Path.Combine(dataDir, Game)))
-                    {
-                        Directory.CreateDirectory(Path.Combine(dataDir, Game));
-                    }
+                    PrepareLanguagePackFolder();
 
                     if (_currentGameConfig != null && !string.IsNullOrEmpty(_currentGameConfig.Warning))
                     {
@@ -1427,199 +1486,192 @@ namespace GI_Subtitles.Views
             // intentionally deferred until the user clicks Apply.
             if (!_isInitializingOutputSelection && OutputConfirmButton != null)
             {
+                ReadDraftOutputs();
+                DisplayLocalFileDates();
+                UpdateDefaultDownloadSelections();
                 OutputConfirmButton.IsEnabled = true;
             }
         }
-        public bool FileExists()
+
+        private void ReadDraftOutputs()
         {
-            // Check single-output or merged-output cache first
-            string inputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}.json";
-            string outputFilePath1 = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage}.json";
-            string mergedCachePath = $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}_TextMap{OutputLanguage}.json";
-
-            bool basicExists;
-            if (!string.IsNullOrEmpty(OutputLanguage2))
-            {
-                string outputFilePath2 = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage2}.json";
-                string mergedMulti = Path.Combine(Path.GetDirectoryName(outputFilePath1),
-                    $"{Path.GetFileNameWithoutExtension(outputFilePath1)}_{Path.GetFileNameWithoutExtension(outputFilePath2)}.json");
-
-                basicExists = (File.Exists(inputFilePath) && File.Exists(outputFilePath1) && File.Exists(outputFilePath2)) ||
-                              File.Exists(mergedMulti);
-            }
-            else
-            {
-                basicExists = File.Exists(mergedCachePath) ||
-                              (File.Exists(inputFilePath) && File.Exists(outputFilePath1));
-            }
-
-            if (!basicExists) return false;
-
-            if (Game == "Genshin" && HasMissingRequiredMediumData()) return false;
-
-            return true;
+            var outputs = OutputSelector.SelectedItems.Cast<string>().Select(name => OutputLanguages[name]).ToArray();
+            OutputLanguage = outputs.FirstOrDefault() ?? string.Empty;
+            OutputLanguage2 = outputs.ElementAtOrDefault(1);
+            DownloadOutputCheckBox.IsEnabled = outputs.Length != 0;
         }
 
-        public bool HasMissingRequiredMediumData()
+        internal sealed class MatchSelection
         {
-            if (Game != "Genshin") return false;
+            private readonly string _folder;
+            public string Game { get; }
+            public string Input { get; }
+            public string Output { get; }
+            public string Second { get; }
 
-            foreach (string filePath in GetSelectedLanguageFilePaths())
+            public MatchSelection(string game, string input, string output, string second, string root = null)
             {
-                if (!File.Exists(filePath))
-                {
-                    continue;
-                }
-
-                string mediumFilePath = VoiceContentHelper.GetGenshinMediumFilePath(filePath);
-                if (string.IsNullOrEmpty(mediumFilePath) || !File.Exists(mediumFilePath))
-                {
-                    return true;
-                }
+                Game = game;
+                _folder = Path.Combine(root ?? dataDir, game);
+                Input = input;
+                Output = output;
+                Second = second;
             }
 
-            return false;
-        }
+            public bool IsCurrent(MatchSelection applied, string appliedGame) =>
+                this == applied && Game == appliedGame;
 
-        private IEnumerable<string> GetSelectedLanguageFilePaths()
-        {
-            var paths = new List<string>
+            public bool MatchesDraft(string game, string input, IEnumerable<string> outputs) =>
+                Game == game && Input == input && outputs.SequenceEqual(
+                    string.IsNullOrEmpty(Second) ? new[] { Output } : new[] { Output, Second });
+
+            public bool Uses(LanguagePackBatch batch) =>
+                batch.Game == Game && batch.Files.Any(file =>
+                    file.Language == Input || file.Language == Output || file.Language == Second);
+
+            private string PathFor(string language) => Path.Combine(_folder, $"TextMap{language}.json");
+            private string[] Sources => new[] { Input, Output, Second }
+                .Where(lang => !string.IsNullOrEmpty(lang)).Select(PathFor).Distinct().ToArray();
+            private string LegacyOutputPath => string.IsNullOrEmpty(Second) ? PathFor(Output) :
+                Path.Combine(_folder, $"TextMap{Output}_TextMap{Second}.json");
+            private string OutputPath => string.IsNullOrEmpty(Second) ? PathFor(Output) :
+                VoiceContentHelper.MultiOutputPath(PathFor(Output), PathFor(Second));
+            private string ContentPath => Path.Combine(_folder, $"TextMap{Input}_{Path.GetFileName(LegacyOutputPath)}");
+
+            public bool MissingMedium => Game == "Genshin" && Sources.Any(path => File.Exists(path) &&
+                !File.Exists(VoiceContentHelper.GetGenshinMediumFilePath(path)));
+
+            public bool FilesExist() => !MissingMedium && (Sources.All(File.Exists) || File.Exists(ContentPath)
+                || (File.Exists(PathFor(Input)) && (File.Exists(OutputPath) || File.Exists(LegacyOutputPath))));
+
+            public LoadedMatchData Load(bool renew)
             {
-                $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}.json",
-                $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage}.json"
-            };
-
-            if (!string.IsNullOrEmpty(OutputLanguage2))
-            {
-                paths.Add($"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage2}.json");
-            }
-
-            return paths.Distinct(StringComparer.OrdinalIgnoreCase);
-        }
-
-        public async Task CheckDataAsync(bool renew = false)
-        {
-            Stopwatch loadStopwatch = Stopwatch.StartNew();
-            await _dataLoadLock.WaitAsync();
-            try
-            {
-                await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+                string input = PathFor(Input);
+                string output = OutputPath;
+                string[] sources = Sources;
+                if (sources.All(File.Exists))
                 {
-                    Status.Content = "Data loading......";
-                    _readyMatchGame = null;
-                    Logger.Log.Debug(Status.Content);
-                });
-
-                string game = Game;
-                string inputLanguage = InputLanguage;
-                string outputLanguage = OutputLanguage;
-                string outputLanguage2 = OutputLanguage2;
-                string userName = (outputLanguage == "CHS") ? "旅行者" : "Traveler";
-                string packLabel = string.IsNullOrEmpty(outputLanguage2)
-                    ? $"{inputLanguage} -> {outputLanguage}"
-                    : $"{inputLanguage} -> {outputLanguage}+{outputLanguage2}";
-
-                if (FileExists())
-                {
-                    string inputFilePath = $"{Path.Combine(dataDir, game)}\\TextMap{inputLanguage}.json";
-                    string outputFilePath1 = $"{Path.Combine(dataDir, game)}\\TextMap{outputLanguage}.json";
-
-                    await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                    {
-                        _overlaySession.NoteLanguagePackLoadStarted(packLabel);
-                    });
-
-                    LoadedMatchData loaded;
-                    try
-                    {
-                        loaded = await Task.Run(() =>
-                        {
-                            string effectiveOutputPath = outputFilePath1;
-                            if (!string.IsNullOrEmpty(outputLanguage2))
-                            {
-                                string outputFilePath2 = $"{Path.Combine(dataDir, game)}\\TextMap{outputLanguage2}.json";
-                                effectiveOutputPath = VoiceContentHelper.BuildMultiOutputJson(
-                                    inputFilePath,
-                                    outputFilePath1,
-                                    outputFilePath2);
-                            }
-
-                            string contentJsonPath = Path.Combine(
-                                Path.GetDirectoryName(inputFilePath),
-                                $"{Path.GetFileNameWithoutExtension(inputFilePath)}_{Path.GetFileNameWithoutExtension(effectiveOutputPath)}.json");
-
-                            return MatchDataLoader.Load(
-                                inputFilePath,
-                                effectiveOutputPath,
-                                contentJsonPath,
-                                inputLanguage,
-                                userName,
-                                renew);
-                        });
-
-                        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                        {
-                            contentDict = loaded.Content;
-                            Matcher = loaded.Matcher;
-                            _readyMatchGame = game;
-                            _readyMatchInput = inputLanguage;
-                            _readyMatchOutput = outputLanguage;
-                            _readyMatchOutput2 = outputLanguage2;
-                            if (Config.Get<bool>("Debug", false))
-                            {
-                                Logger.Log.Info(
-                                    $"[Matcher readiness] assigned game={game}, entries={contentDict.Count}, " +
-                                    $"fromCache={loaded.LoadedFromMatcherCache}, elapsedMs={loadStopwatch.Elapsed.TotalMilliseconds:F1}");
-                            }
-                            if (string.IsNullOrEmpty(outputLanguage2))
-                            {
-                                Status.Content = $"Loaded {contentDict.Count} key-values，{inputLanguage} -> {outputLanguage}";
-                            }
-                            else
-                            {
-                                Status.Content = $"Loaded {contentDict.Count} key-values，{inputLanguage} -> {outputLanguage}+{outputLanguage2}";
-                            }
-                            Logger.Log.Debug(Status.Content);
-                            Logger.Log.Debug(loaded.LoadedFromMatcherCache
-                                ? "Loaded OptimizedMatcher from cache."
-                                : "Built and cached OptimizedMatcher.");
-                            _overlaySession.NoteLanguagePackLoadFinished(packLabel, true);
-                        });
-                    }
-                    catch
-                    {
-                        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                        {
-                            _overlaySession.NoteLanguagePackLoadFinished(packLabel, false);
-                        });
-                        throw;
-                    }
+                    if (!string.IsNullOrEmpty(Second))
+                        VoiceContentHelper.BuildMultiOutputJson(input, PathFor(Output), PathFor(Second));
                 }
                 else
                 {
-                    await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+                    // Older hand-installed packs can supply the merged map alone. Never
+                    // delete their only copy on Apply, or mix it with newer partial updates.
+                    if (!string.IsNullOrEmpty(Second) && File.Exists(input) && !File.Exists(output) &&
+                        !File.Exists(ContentPath) && File.Exists(LegacyOutputPath))
                     {
-                        _overlaySession.NoteLanguagePackLoadStarted(packLabel);
-                        _overlaySession.NoteLanguagePackLoadFinished(packLabel, false);
-                    });
+                        // Older dual-output packs shared a filename with text search.
+                        // Require an actual ID match with stacked translations.
+                        var ids = JsonConvert.DeserializeObject<Dictionary<string, string>>(File.ReadAllText(input));
+                        var legacy = JsonConvert.DeserializeObject<Dictionary<string, string>>(File.ReadAllText(LegacyOutputPath));
+                        if (!legacy.Any(p => ids.ContainsKey(p.Key) && p.Value?.Contains("\n") == true))
+                            throw new InvalidDataException($"Not a dual-output map: {LegacyOutputPath}. Install " +
+                                string.Join(", ", sources.Where(path => !File.Exists(path))));
+                        output = LegacyOutputPath;
+                    }
+                    bool combinedOutput = !string.IsNullOrEmpty(Second) && File.Exists(input) && File.Exists(output);
+                    string standalone = combinedOutput ? output : ContentPath;
+                    var dependencies = combinedOutput ? new[] { PathFor(Output), PathFor(Second) } : sources;
+                    if (!File.Exists(standalone) || dependencies.Any(path => File.Exists(path) &&
+                        File.GetLastWriteTimeUtc(path) > File.GetLastWriteTimeUtc(standalone)))
+                        throw new InvalidDataException($"Cannot rebuild {standalone}. Install missing files: " +
+                            string.Join(", ", sources.Where(path => !File.Exists(path))));
+                    Logger.Log.Info($"Using standalone merged language pack: {standalone}");
+                    renew = false;
+                }
+                return MatchDataLoader.Load(input, output, ContentPath, Input,
+                    Output == "CHS" ? "旅行者" : "Traveler", renew);
+            }
+        }
+
+        public bool FileExists() => _appliedMatch.FilesExist();
+        public bool HasMissingRequiredMediumData() => _appliedMatch.MissingMedium;
+
+        private void InvalidateMatchData()
+        {
+            Matcher = null;
+            contentDict = new Dictionary<string, string>();
+            _mainWindow.InvalidateSubtitleMatches();
+        }
+
+        private async Task CheckDataAsync(bool renew = false)
+        {
+            var selection = _appliedMatch;
+            string game = selection.Game;
+            string inputLanguage = selection.Input;
+            string outputLanguage = selection.Output;
+            string outputLanguage2 = selection.Second;
+            string packLabel = string.IsNullOrEmpty(outputLanguage2)
+                ? $"{inputLanguage} -> {outputLanguage}"
+                : $"{inputLanguage} -> {outputLanguage}+{outputLanguage2}";
+
+            Stopwatch loadStopwatch = Stopwatch.StartNew();
+            await _dataLoadLock.WaitAsync();
+            bool loadingModel = false;
+            try
+            {
+                if (!selection.IsCurrent(_appliedMatch, _overlaySession.AppliedGame)) return;
+                EngineLoadFailed = false;
+                Status.Content = "Data loading......";
+                _overlaySession.NoteLanguagePackLoadStarted(packLabel);
+                if (!selection.FilesExist())
+                {
+                    Status.Content = FindResource("AutoRecognition_Data");
+                    _overlaySession.NoteLanguagePackLoadFinished(packLabel, false);
+                    OutputConfirmButton.IsEnabled = true;
+                    return;
                 }
 
-                await System.Windows.Application.Current.Dispatcher.InvokeAsync(DisplayLocalFileDates);
-            }
-            finally
-            {
+                var (model, loaded) = await Task.Run(() =>
+                {
+                    loadingModel = true;
+                    var ocr = _models.Get(selection.Input);
+                    loadingModel = false;
+                    lock (TextSearchLookup.LoadLock) return (ocr, selection.Load(renew));
+                });
+
+                if (!selection.IsCurrent(_appliedMatch, _overlaySession.AppliedGame)) return;
+                if (loaded.Content.Count == 0)
+                    throw new InvalidDataException($"No matching entries in {game} ({packLabel}).");
+
+                ActiveOcr = model;
+                contentDict = loaded.Content;
+                Matcher = loaded.Matcher;
+                _overlaySession.SetDialogueLanguages(inputLanguage, outputLanguage, outputLanguage2);
                 if (Config.Get<bool>("Debug", false))
                 {
                     Logger.Log.Info(
-                        $"[Matcher readiness] CheckDataAsync finished elapsedMs={loadStopwatch.Elapsed.TotalMilliseconds:F1}, " +
-                        $"ready={Matcher != null}, entries={contentDict?.Count ?? 0}");
+                        $"[Matcher readiness] assigned game={game}, entries={contentDict.Count}, " +
+                        $"fromCache={loaded.LoadedFromMatcherCache}, elapsedMs={loadStopwatch.Elapsed.TotalMilliseconds:F1}");
                 }
+                Status.Content = $"Loaded {contentDict.Count} key-values，{packLabel}";
+                Logger.Log.Debug(Status.Content);
+                _overlaySession.NoteLanguagePackLoadFinished(packLabel, true);
+            }
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                if (selection.IsCurrent(_appliedMatch, _overlaySession.AppliedGame))
+                {
+                    EngineLoadFailed = loadingModel;
+                    InvalidateMatchData();
+                    Status.Content = ex.Message;
+                    _overlaySession.NoteLanguagePackLoadFinished(packLabel, false);
+                    OutputConfirmButton.IsEnabled = true;
+                }
+            }
+            finally
+            {
                 _dataLoadLock.Release();
+                DisplayLocalFileDates();
             }
         }
 
         private void DisplayLocalFileDates()
         {
+            // The repair button belongs to the visible draft, not to a background load.
+            IsDataIncomplete = new MatchSelection(Game, InputLanguage, OutputLanguage, OutputLanguage2).MissingMedium;
             RefreshUrl();
             string inputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}.json";
             string outputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage}.json";
@@ -1633,7 +1685,11 @@ namespace GI_Subtitles.Views
                 inputFilePathDate.Text = $"{inputFilePath} not found";
             }
 
-            if (File.Exists(outputFilePath))
+            if (string.IsNullOrEmpty(OutputLanguage))
+            {
+                outputFilePathDate.Text = "Output language not selected";
+            }
+            else if (File.Exists(outputFilePath))
             {
                 DateTime modDate2 = File.GetLastWriteTime(outputFilePath);
                 outputFilePathDate.Text = $"{outputFilePath} file date {modDate2}";
@@ -1681,7 +1737,7 @@ namespace GI_Subtitles.Views
                 // Keep the existing update behavior: when languages are unchanged,
                 // all selected packs stay checked by default.
                 DownloadInputCheckBox.IsChecked = true;
-                DownloadOutputCheckBox.IsChecked = true;
+                DownloadOutputCheckBox.IsChecked = !string.IsNullOrEmpty(OutputLanguage);
                 DownloadOutput2CheckBox.IsChecked = !string.IsNullOrEmpty(OutputLanguage2);
                 return;
             }
@@ -1764,30 +1820,41 @@ namespace GI_Subtitles.Views
 
         public async Task GetRepositoryModificationDateAsync()
         {
+            GameConfig source = _currentGameConfig;
+            SyncButton.IsEnabled = false;
             try
             {
                 Logger.Log.Info($"Load start.");
-                string date = await GetRepositoryModificationDate(repoUrl, Game);
-                RepoModifiedDate.Text = string.IsNullOrEmpty(date) ? "Unable to get date" : date;
+                string date = await GetRepositoryModificationDate(source.RepoUrl, Game);
+                if (source != _currentGameConfig) return;
+                if (string.IsNullOrEmpty(date))
+                    RepoModifiedDate.SetResourceReference(System.Windows.Controls.TextBlock.TextProperty,
+                        "RepositoryDateUnavailable");
+                else RepoModifiedDate.Text = date;
             }
             catch (Exception ex)
             {
                 Logger.Log.Error(ex);
-                RepoModifiedDate.Text = "Error: " + ex.Message;
+                if (source == _currentGameConfig) RepoModifiedDate.Text = "Error: " + ex.Message;
+            }
+            finally
+            {
+                if (source == _currentGameConfig)
+                    SyncButton.IsEnabled = !string.IsNullOrWhiteSpace(source.RepoUrl);
             }
         }
 
         public async Task<string> GetRepositoryModificationDate(string url, string gameName)
         {
             if (string.IsNullOrEmpty(url)) return string.Empty;
+            string type = _currentGameConfig?.RepoType;
 
             try
             {
-                HttpResponseMessage response = await client.GetAsync(url);
+                using HttpResponseMessage response = await client.GetAsync(url);
                 response.EnsureSuccessStatusCode();
                 string responseText = await response.Content.ReadAsStringAsync();
 
-                string type = _currentGameConfig?.RepoType;
                 if (string.IsNullOrEmpty(type))
                 {
                     // Fallback to auto-detect if config is not loaded or RepoType is missing
@@ -1843,48 +1910,235 @@ namespace GI_Subtitles.Views
             await GetRepositoryModificationDateAsync();
         }
 
+        // Capture all three selections together. LoadGameConfig replaces the config on game
+        // changes, so keep this instance for catalog discovery and any follow-up requests.
+        internal sealed class LanguagePackBatch : IDisposable
+        {
+            private readonly string _suffix = "." + Guid.NewGuid().ToString("N");
+            private readonly string _input;
+            private readonly string[] _outputs;
+            public string Game { get; }
+            public GameConfig Config { get; }
+            public string Folder { get; }
+            public IReadOnlyList<(string Language, string Url, string Path)> Files { get; }
+
+            public LanguagePackBatch(string root, string game, GameConfig config,
+                params (bool Selected, string Language, bool IsInput)[] choices)
+            {
+                Game = game;
+                Config = config ?? throw new ArgumentNullException(nameof(config));
+                Folder = EnsureLanguagePackFolder(root, game);
+                _input = choices.FirstOrDefault(choice => choice.IsInput).Language;
+                _outputs = choices.Where(choice => !choice.IsInput).Select(choice => choice.Language).ToArray();
+                Files = choices.Where(choice => choice.Selected)
+                    .GroupBy(choice => choice.Language, StringComparer.OrdinalIgnoreCase)
+                    .Select(group => group.First()).Select(choice =>
+                {
+                    string language = choice.Language;
+                    if (string.IsNullOrWhiteSpace(language) || language.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                        throw new InvalidDataException($"Invalid language code for {game}: {language}");
+
+                    string url = HasCompleteTextMapCatalog(config)
+                        ? config.TextMapFileListUrl
+                        : config.GetDownloadUrl(language, choice.IsInput);
+                    return (language, url, Path.Combine(Folder, $"TextMap{language}.json"));
+                }).ToArray();
+            }
+
+            public string StagingPath(string destination) => destination + _suffix + ".tmp";
+
+            private IEnumerable<string> Destinations()
+            {
+                foreach (var file in Files)
+                {
+                    yield return file.Path;
+                    if (Game == "Genshin") yield return VoiceContentHelper.GetGenshinMediumFilePath(file.Path);
+                }
+            }
+
+            private IEnumerable<string> DerivedCaches()
+            {
+                // Only invalidate generated pairs/triples involving a replaced language.
+                // TextMap_Medium*, unrelated custom files and other language pairs must survive.
+                var names = new HashSet<string>(Files.Select(file => Path.GetFileNameWithoutExtension(file.Path)),
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (string path in Directory.GetFiles(Folder, "TextMap*"))
+                {
+                    string name = Path.GetFileName(path);
+                    if (!Regex.IsMatch(name, @"^TextMap[A-Z]+(_TextMap[A-Z]+){1,2}(\.dual)?\.json(\.(search-reverse\.)?matcher\.bin)?$",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) continue;
+                    string[] parts = name.Split('.')[0].Split('_');
+                    if (parts.Any(names.Contains) && parts.All(part => File.Exists(Path.Combine(Folder, part + ".json"))))
+                        yield return path;
+                }
+            }
+
+            private void ValidatePair(string input, string output)
+            {
+                if (string.IsNullOrWhiteSpace(input) || string.IsNullOrWhiteSpace(output) ||
+                    input == output || !Files.Any(f => f.Language == input || f.Language == output)) return;
+                string Resolve(string code)
+                {
+                    if (code.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                        throw new InvalidDataException($"Invalid language code for {Game}: {code}");
+                    string path = Path.Combine(Folder, $"TextMap{code}.json");
+                    return Files.Any(f => f.Language == code) ? StagingPath(path) : path;
+                }
+                string left = Resolve(input), right = Resolve(output);
+                // Single-language installs are allowed before the other pack arrives.
+                if (File.Exists(left) && File.Exists(right) && !TextMapNormalizer.HaveCommonText(left, right))
+                    throw new InvalidDataException($"No shared text IDs in {Game} ({input} → {output}). " +
+                        "Download matching versions of both languages.");
+            }
+
+            public void Install(MatchSelection applied = null)
+            {
+                foreach (string path in Destinations())
+                {
+                    var staged = new FileInfo(StagingPath(path));
+                    if (!staged.Exists || staged.Length == 0)
+                        throw new InvalidDataException($"Missing or empty language pack: {path}");
+                    TextMapNormalizer.RequireText(staged.FullName);
+                }
+                foreach (string output in _outputs) ValidatePair(_input, output);
+                if (applied != null && applied.Uses(this))
+                {
+                    ValidatePair(applied.Input, applied.Output);
+                    ValidatePair(applied.Input, applied.Second);
+                }
+
+                var changes = new List<(string Path, string Backup)>();
+                try
+                {
+                    foreach (string path in Destinations())
+                    {
+                        string backup = File.Exists(path) ? path + _suffix + ".bak" : null;
+                        InstallLanguagePackFile(StagingPath(path), path, backup);
+                        changes.Add((path, backup));
+                    }
+                    foreach (string cache in DerivedCaches())
+                    {
+                        string backup = cache + _suffix + ".bak";
+                        File.Move(cache, backup);
+                        changes.Add((cache, backup));
+                    }
+                }
+                catch (Exception failure)
+                {
+                    var errors = new List<Exception> { failure };
+                    for (int index = changes.Count - 1; index >= 0; --index)
+                    {
+                        var change = changes[index];
+                        try
+                        {
+                            if (change.Backup == null) File.Delete(change.Path);
+                            else InstallLanguagePackFile(change.Backup, change.Path);
+                        }
+                        catch (Exception rollback)
+                        {
+                            errors.Add(new IOException($"Could not restore {change.Path}. Backup: {change.Backup}", rollback));
+                        }
+                    }
+                    if (errors.Count > 1)
+                        throw new AggregateException("Language pack rollback failed. Check the listed files before retrying.", errors);
+                    throw;
+                }
+                foreach (var change in changes) TryDeleteDownloadFile(change.Backup);
+            }
+
+            public void Dispose()
+            {
+                foreach (string path in Destinations()) TryDeleteDownloadFile(StagingPath(path));
+            }
+        }
+
         private async void DownloadButton_Click(object sender, RoutedEventArgs e)
         {
-            string inputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{InputLanguage}.json";
-            string outputFilePath = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage}.json";
-
-            var silverSource = new SilverPalaceTextMapSource();
-            bool downloaded = false;
-            bool allDownloadsSucceeded = true;
-            if (DownloadInputCheckBox.IsChecked == true)
+            // Only one update can own the download progress and status controls.
+            if (!DownloadButton.IsEnabled) return;
+            DownloadButton.IsEnabled = false;
+            try
             {
-                allDownloadsSucceeded &= await DownloadFileAsync(InputLangDownloadUrl.Text, inputFilePath, Game, InputLanguage, silverSource);
-                downloaded = true;
-            }
-            if (DownloadOutputCheckBox.IsChecked == true)
-            {
-                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl.Text, outputFilePath, Game, OutputLanguage, silverSource);
-                downloaded = true;
-            }
-
-            if (!string.IsNullOrEmpty(OutputLanguage2) && DownloadOutput2CheckBox.IsChecked == true)
-            {
-                string outputFilePath2 = $"{Path.Combine(dataDir, Game)}\\TextMap{OutputLanguage2}.json";
-                allDownloadsSucceeded &= await DownloadFileAsync(OutputLangDownloadUrl2.Text, outputFilePath2, Game, OutputLanguage2, silverSource);
-                downloaded = true;
-            }
-
-            if (downloaded)
-            {
-                await CheckDataAsync(true);
-                if (allDownloadsSucceeded)
+                var selection = (InputLanguage, OutputLanguage, OutputLanguage2);
+                using var batch = new LanguagePackBatch(dataDir, Game, _currentGameConfig,
+                    (DownloadInputCheckBox.IsChecked == true, InputLanguage, true),
+                    (!string.IsNullOrEmpty(OutputLanguage) && DownloadOutputCheckBox.IsChecked == true, OutputLanguage, false),
+                    (!string.IsNullOrEmpty(OutputLanguage2) && DownloadOutput2CheckBox.IsChecked == true, OutputLanguage2, false));
+                LanguagePackFolderPath.Text = batch.Folder;
+                if (batch.Files.Count == 0)
                 {
+                    Status.Content = "Please select at least one language to download.";
+                    return;
+                }
+
+                string label = batch.Game + " " + string.Join(", ", batch.Files.Select(file => file.Language));
+                _overlaySession.NoteLanguagePackDownloadStarted(label);
+                bool installed = false;
+                bool reload = false;
+                try
+                {
+                    var silverSource = new SilverPalaceTextMapSource();
+                    foreach (var file in batch.Files)
+                    {
+                        if (!await DownloadFileAsync(batch, file, silverSource))
+                        {
+                            Status.Content = string.Format((string)FindResource("ActivityLog_Result_LanguagePackFailed"), label);
+                            return;
+                        }
+                    }
+
+                    // Serialize publication with all reads that rebuild merged maps and matchers.
+                    await _dataLoadLock.WaitAsync();
+                    try
+                    {
+                        // Leave selectors editable. Their change handlers may enable
+                        // Apply, but the validated pair must stay fixed until publish.
+                        OutputApplyHost.IsEnabled = false;
+                        var applied = _appliedMatch;
+                        bool published = await ExitCoordinator.Current.PublishAsync(() =>
+                        {
+                            lock (TextSearchLookup.LoadLock) batch.Install(applied);
+                        });
+                        if (!published) return;
+                        installed = true;
+                        reload = _appliedMatch.Uses(batch);
+                        if (reload) InvalidateMatchData();
+                    }
+                    catch (AggregateException)
+                    {
+                        if (_appliedMatch.Uses(batch)) InvalidateMatchData();
+                        throw;
+                    }
+                    finally
+                    {
+                        OutputApplyHost.IsEnabled = true;
+                        _dataLoadLock.Release();
+                    }
+                }
+                finally
+                {
+                    _overlaySession.NoteLanguagePackDownloadFinished(label, installed);
+                }
+
+                if (await ExitCoordinator.Current.WillCloseAsync()) return;
+                Status.Content = string.Format((string)FindResource("ActivityLog_Result_LanguagePackDone"), label);
+                if (reload) await CheckDataAsync(true);
+                if (batch.Config == _currentGameConfig && selection == (InputLanguage, OutputLanguage, OutputLanguage2))
+                {
+                    DisplayLocalFileDates();
                     CaptureDownloadSelectionBaseline();
                     UpdateDownloadSelectionsForMissingPacks();
                 }
-                else
-                {
-                    UpdateDefaultDownloadSelections();
-                }
             }
-            else
+            catch (Exception ex)
             {
-                Status.Content = "Please select at least one language to download.";
+                Logger.Log.Error(ex);
+                Status.Content = ex.Message;
+                System.Windows.MessageBox.Show(ex.Message);
+            }
+            finally
+            {
+                DownloadButton.IsEnabled = true;
             }
         }
 
@@ -1935,30 +2189,33 @@ namespace GI_Subtitles.Views
             Config.Set("Input", InputLanguage);
             Config.Set("Output", OutputLanguage);
             Config.Set("Output2", OutputLanguage2 ?? "");
+            _appliedMatch = new MatchSelection(Game, InputLanguage, OutputLanguage, OutputLanguage2);
+            InvalidateMatchData();
             _overlaySession.ApplyGame(Game);
             RefreshAppliedLayoutUi();
 
             DisplayLocalFileDates();
             UpdateDefaultDownloadSelections();
 
-            // Reload data with new output configuration
-            await CheckDataAsync(true);
-
-            // Disable button until next selection change
+            // A subsequent selection change must keep Apply enabled while this load finishes.
             OutputConfirmButton.IsEnabled = false;
+            await CheckDataAsync(true);
         }
 
-        private async Task<bool> DownloadFileAsync(string url, string fileName, string gameName, string language,
-            SilverPalaceTextMapSource silverSource)
+        private async Task<bool> DownloadFileAsync(LanguagePackBatch batch,
+            (string Language, string Url, string Path) request, SilverPalaceTextMapSource silverSource)
         {
+            string gameName = batch.Game;
+            GameConfig config = batch.Config;
+            string language = request.Language;
             if (!IsLanguageSelectableForGame(gameName, language))
             {
                 ShowUnavailableLanguage(gameName);
                 return false;
             }
 
-            bool hasFileListUrl = !string.IsNullOrWhiteSpace(_currentGameConfig?.TextMapFileListUrl);
-            bool hasFileUrlTemplate = !string.IsNullOrWhiteSpace(_currentGameConfig?.TextMapFileUrlTemplate);
+            bool hasFileListUrl = !string.IsNullOrWhiteSpace(config.TextMapFileListUrl);
+            bool hasFileUrlTemplate = !string.IsNullOrWhiteSpace(config.TextMapFileUrlTemplate);
             if (hasFileListUrl != hasFileUrlTemplate)
             {
                 System.Windows.MessageBox.Show(
@@ -1967,37 +2224,20 @@ namespace GI_Subtitles.Views
                 return false;
             }
             bool useTextMapCatalog = hasFileListUrl && hasFileUrlTemplate;
-            if (string.IsNullOrEmpty(url)) return false;
-
-            Uri uri = null;
-            if (useTextMapCatalog)
+            if (!Uri.TryCreate(request.Url, UriKind.Absolute, out Uri uri))
             {
-                if (!Uri.TryCreate(_currentGameConfig.TextMapFileListUrl, UriKind.Absolute, out uri))
-                {
-                    System.Windows.MessageBox.Show($"Invalid TextMap file list URL: {_currentGameConfig.TextMapFileListUrl}");
-                    return false;
-                }
-            }
-            else if (!Uri.TryCreate(url, UriKind.Absolute, out uri))
-            {
-                System.Windows.MessageBox.Show($"Invalid URL: {url}");
+                System.Windows.MessageBox.Show($"Invalid TextMap URL for {gameName} ({language}): {request.Url}");
                 return false;
             }
 
-            string fullPath = Path.Combine(dataDir, fileName);
+            string fullPath = request.Path;
             int attempt = 0;
             bool success = false;
 
-            string tmpUpdateFile = fullPath + ".update.tmp";
+            string tmpUpdateFile = batch.StagingPath(fullPath);
             string mediumFilePath = VoiceContentHelper.GetGenshinMediumFilePath(fullPath);
-            string tmpMediumFile = string.IsNullOrEmpty(mediumFilePath) ? string.Empty : mediumFilePath + ".tmp";
-            string tmpOverwriteFile = fullPath + ".overwrite.tmp";
-            string packLabel = string.IsNullOrEmpty(language) ? fileName : language;
-
-            await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-            {
-                _overlaySession.NoteLanguagePackDownloadStarted(packLabel);
-            });
+            string tmpMediumFile = gameName == "Genshin" ? batch.StagingPath(mediumFilePath) : string.Empty;
+            string tmpOverwriteFile = tmpUpdateFile + ".overwrite";
 
             while (attempt < MaxRetries && !success)
             {
@@ -2006,7 +2246,7 @@ namespace GI_Subtitles.Views
                     if (useTextMapCatalog)
                     {
                         await DownloadAndMergeCatalogTextMapsAsync(
-                            gameName, language, uri, tmpUpdateFile, tmpOverwriteFile, tmpMediumFile);
+                            batch, language, uri, tmpUpdateFile, tmpOverwriteFile, tmpMediumFile);
                     }
                     else if (gameName == "SilverPalace" && SilverPalaceTextMapSource.IsBuiltIn(uri, language))
                     {
@@ -2035,7 +2275,7 @@ namespace GI_Subtitles.Views
                             }
                             else if (gameName == "Genshin")
                             {
-                                string mediumUrl = _currentGameConfig?.GetMediumDownloadUrl(language);
+                                string mediumUrl = config.GetMediumDownloadUrl(language);
                                 if (!string.IsNullOrEmpty(mediumUrl) &&
                                     !string.IsNullOrEmpty(tmpMediumFile) &&
                                     Uri.TryCreate(mediumUrl, UriKind.Absolute, out Uri mediumUri))
@@ -2046,6 +2286,7 @@ namespace GI_Subtitles.Views
                                     });
 
                                     await PerformDownloadAsync(mediumUri, tmpMediumFile);
+                                    TextMapNormalizer.RequireText(tmpUpdateFile);
                                     await Task.Run(() => TextMapNormalizer.MergeIdContentArrayFiles(
                                         tmpUpdateFile, new[] { tmpMediumFile }));
                                 }
@@ -2058,57 +2299,15 @@ namespace GI_Subtitles.Views
                             {
                                 await DownloadAndMergeStarRailKoreanPartAsync(uri, tmpUpdateFile);
                             }
+                            else
+                            {
+                                await Task.Run(() => TextMapNormalizer.NormalizeIdContentArrayFile(tmpUpdateFile));
+                            }
                         }
                     }
 
                     if (!File.Exists(tmpUpdateFile) || new FileInfo(tmpUpdateFile).Length == 0)
-                    {
-                        throw new InvalidDataException(
-                            $"The {gameName} TextMap download for {language} produced no data.");
-                    }
-
-                    if (File.Exists(tmpUpdateFile))
-                    {
-                        if (useTextMapCatalog &&
-                            !string.IsNullOrEmpty(tmpMediumFile) && File.Exists(tmpMediumFile))
-                        {
-                            if (File.Exists(mediumFilePath)) File.Delete(mediumFilePath);
-                            File.Move(tmpMediumFile, mediumFilePath);
-                        }
-
-                        if (File.Exists(fullPath)) File.Delete(fullPath);
-                        File.Move(tmpUpdateFile, fullPath);
-
-                        if (gameName == "Genshin")
-                        {
-                            await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                            {
-                                IsDataIncomplete = HasMissingRequiredMediumData();
-                            });
-                        }
-
-                        string directoryPath = Path.GetDirectoryName(fullPath);
-                        string baseFileName = Path.GetFileNameWithoutExtension(fullPath);
-                        string[] matchingFiles = Directory.GetFiles(directoryPath);
-                        foreach (string file in matchingFiles)
-                        {
-                            try
-                            {
-                                string bName = Path.GetFileNameWithoutExtension(file);
-                                if (bName.Contains(baseFileName) && bName.Contains("_"))
-                                {
-                                    File.Delete(file);
-                                    Logger.Log.Info($"Deleted cache: {file}");
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.Log.Error($"Failed to delete cache {file}: {ex.Message}");
-                            }
-                        }
-                    }
-
-                    DisplayLocalFileDates();
+                        throw new InvalidDataException($"The {gameName} TextMap download for {language} produced no data.");
                     success = true;
                 }
                 catch (Exception ex)
@@ -2133,38 +2332,41 @@ namespace GI_Subtitles.Views
                 }
             }
 
-            TryDeleteDownloadFile(tmpUpdateFile);
             TryDeleteDownloadFile(tmpOverwriteFile);
-            TryDeleteDownloadFile(tmpMediumFile);
-
-            await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-            {
-                _overlaySession.NoteLanguagePackDownloadFinished(packLabel, success);
-            });
 
             return success;
         }
 
+        internal static void InstallLanguagePackFile(string staged, string destination, string backup = null)
+        {
+            // Staged files are in the destination directory. Keep the installed file until
+            // the replacement is ready, including when another process has the file locked.
+            if (File.Exists(destination)) File.Replace(staged, destination, backup);
+            else File.Move(staged, destination);
+        }
+
         private async Task DownloadAndMergeCatalogTextMapsAsync(
-            string gameName,
+            LanguagePackBatch batch,
             string language,
             Uri fileListUri,
             string mainDestinationPath,
             string overwriteDestinationPath,
             string mediumDestinationPath)
         {
-            string mappedLanguage = _currentGameConfig.GetMappedLanguage(language);
+            string gameName = batch.Game;
+            GameConfig config = batch.Config;
+            string mappedLanguage = config.GetMappedLanguage(language);
             TextMapDownloadPlan plan;
             bool isZenlessCatalog = string.Equals(
-                _currentGameConfig.RepoType, "ZenlessGitMero", StringComparison.OrdinalIgnoreCase) ||
+                config.RepoType, "ZenlessGitMero", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(fileListUri.Host, "git.mero.moe", StringComparison.OrdinalIgnoreCase);
             bool isGitLabCatalog = string.Equals(
-                _currentGameConfig.RepoType, "GitLab", StringComparison.OrdinalIgnoreCase) ||
+                config.RepoType, "GitLab", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(fileListUri.Host, "gitlab.com", StringComparison.OrdinalIgnoreCase);
             if (isZenlessCatalog)
             {
                 plan = await ZenlessTextMapSource.DiscoverAsync(
-                    client, fileListUri, _currentGameConfig.TextMapFileUrlTemplate, mappedLanguage);
+                    client, fileListUri, config.TextMapFileUrlTemplate, mappedLanguage);
             }
             else if (isGitLabCatalog)
             {
@@ -2172,18 +2374,19 @@ namespace GI_Subtitles.Views
                 plan = await GitLabTextMapSource.DiscoverAsync(
                     client,
                     fileListUri,
-                    _currentGameConfig.TextMapFileUrlTemplate,
+                    config.TextMapFileUrlTemplate,
                     mappedLanguage,
                     includeMediumFiles: includeMediumFiles);
             }
             else
             {
                 throw new InvalidOperationException(
-                    $"The TextMap catalog type '{_currentGameConfig.RepoType}' is not supported for {gameName}.");
+                    $"The TextMap catalog type '{config.RepoType}' is not supported for {gameName}.");
             }
 
             await DownloadAndMergeTextMapFileSetAsync(
                 plan.MainFiles, mainDestinationPath, language, "TextMap");
+            TextMapNormalizer.RequireText(mainDestinationPath);
 
             if (plan.OverlayFiles != null && plan.OverlayFiles.Count > 0)
             {
@@ -2220,7 +2423,9 @@ namespace GI_Subtitles.Views
             string destinationPath,
             string language,
             string resourceName,
-            Uri alreadyDownloadedPrimaryUri = null)
+            Uri alreadyDownloadedPrimaryUri = null,
+            bool allowEmptyPatches = false,
+            IReadOnlyList<int> expectedCounts = null)
         {
             if (partUris == null || partUris.Count == 0)
             {
@@ -2268,10 +2473,10 @@ namespace GI_Subtitles.Views
                     await PerformDownloadAsync(additionalUris[index], partPath);
                 }
 
-                if (overlayPaths.Count > 0)
+                if (overlayPaths.Count > 0 || expectedCounts != null)
                 {
                     await Task.Run(() => TextMapNormalizer.MergeIdContentArrayFiles(
-                        destinationPath, overlayPaths));
+                        destinationPath, overlayPaths, allowEmptyPatches, expectedCounts));
                 }
                 else
                 {
@@ -2339,8 +2544,10 @@ namespace GI_Subtitles.Views
 
             IReadOnlyList<Uri> partUris = WutheringTextMapSource.ParsePartUris(
                 mainPartUri, directoryJson);
+            // multi_text is required. A later multi_text_* patch may have
+            // no changes for this language, unlike a required numbered shard.
             await DownloadAndMergeTextMapFileSetAsync(
-                partUris, destinationPath, "Wuthering", "TextMap", mainPartUri);
+                partUris, destinationPath, "Wuthering", "TextMap", mainPartUri, allowEmptyPatches: true);
         }
 
         private async Task DownloadAndMergeEndfieldChunksAsync(Uri firstChunkUri, string destinationPath)
@@ -2363,9 +2570,9 @@ namespace GI_Subtitles.Views
             }
 
             IReadOnlyList<Uri> chunkUris = EndfieldTextMapSource.ParseChunkUris(
-                firstChunkUri, manifestJson);
+                firstChunkUri, manifestJson, out var expectedCounts);
             await DownloadAndMergeTextMapFileSetAsync(
-                chunkUris, destinationPath, "Endfield", "TextMap", firstChunkUri);
+                chunkUris, destinationPath, "Endfield", "TextMap", firstChunkUri, expectedCounts: expectedCounts);
         }
 
         private async Task PerformDownloadAsync(Uri uri, string destinationPath)
@@ -2431,20 +2638,18 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void RestartButton_Click(object sender, RoutedEventArgs e)
+        private async void RestartButton_Click(object sender, RoutedEventArgs e)
         {
-            string executablePath = Assembly.GetEntryAssembly().Location;
-            Process.Start(executablePath, "Restart");
-            Environment.Exit(0);
-        }
-
-        public void LoadEngine()
-        {
-            if (engine != null)
+            try
             {
-                engine.Dispose();
+                await ExitCoordinator.Current.RequestAsync(() =>
+                    Process.Start(Assembly.GetEntryAssembly().Location, "Restart"));
             }
-            engine = LoadEngine(InputLanguage);
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                System.Windows.MessageBox.Show(this, ex.Message);
+            }
         }
 
         public static PaddleOCREngine LoadEngine(
@@ -2516,16 +2721,15 @@ namespace GI_Subtitles.Views
         }
         private void TestButton_Click(object sender, RoutedEventArgs e)
         {
-            LoadEngine();
+            if (!IsToolDataReady)
+            {
+                System.Windows.MessageBox.Show((string)FindResource("AutoRecognition_Data"));
+                return;
+            }
             string testFile = _currentGameConfig?.TestFile ?? (InputLanguage + ".jpg");
             string report = "";
             try
             {
-                while (contentDict.Count < 10)
-                {
-                    Thread.Sleep(1000);
-                    Console.WriteLine("Sleeping ...");
-                }
                 if (bitmap != null)
                 {
                     OCRResult ocrResult = engine.DetectText(bitmap);
@@ -2593,7 +2797,14 @@ namespace GI_Subtitles.Views
 
         private void RegionButton_Click(object sender, RoutedEventArgs e)
         {
-            LoadEngine();
+            PaddleOCREngine regionEngine;
+            try { regionEngine = _models.Get(_appliedMatch.Input).Engine; }
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                System.Windows.MessageBox.Show(ex.GetBaseException().Message);
+                return;
+            }
 
             int idx = 0;
             string configRegion = Config.Get<string>("Region");
@@ -2629,7 +2840,7 @@ namespace GI_Subtitles.Views
                     {
                         continue;
                     }
-                    var res = engine.DetectText(bitmap);
+                    var res = regionEngine.DetectText(bitmap);
                     foreach (var i in res.TextBlocks)
                     {
                         Logger.Log.Debug(i);
@@ -2661,6 +2872,13 @@ namespace GI_Subtitles.Views
 
         private void ConvertButton_Click(object sender, RoutedEventArgs e)
         {
+            if (!IsToolDataReady)
+            {
+                System.Windows.MessageBox.Show((string)FindResource("AutoRecognition_Data"));
+                return;
+            }
+            var processor = new SrtProcessor(contentDict);
+            var matcher = Matcher;
             var dialog = new Microsoft.Win32.OpenFileDialog
             {
                 Filter = "Subtitle file|*.srt|All files|*.*",
@@ -2670,7 +2888,6 @@ namespace GI_Subtitles.Views
 
             if (dialog.ShowDialog() == true)
             {
-                var processor = new SrtProcessor(this.contentDict);
                 int successCount = 0;
                 int failCount = 0;
                 var errors = new List<string>();
@@ -2686,7 +2903,7 @@ namespace GI_Subtitles.Views
                         }
 
                         var subtitles = processor.ReadSrtFile(file);
-                        var processedSubtitles = processor.ProcessSubtitles(Matcher, subtitles);
+                        var processedSubtitles = processor.ProcessSubtitles(matcher, subtitles);
 
                         // Output the file to the same directory, add the .convert suffix to the file name
                         string outputPath = Path.Combine(
@@ -2725,11 +2942,7 @@ namespace GI_Subtitles.Views
 
         private void VideoButton_Click(object sender, RoutedEventArgs e)
         {
-            if (engine == null)
-            {
-                LoadEngine();
-            }
-            if (Matcher == null)
+            if (!IsToolDataReady)
             {
                 // Ensure dictionary is loaded before opening video window
                 System.Windows.MessageBox.Show("Please load/check data in the current window first, so that the translation dictionary can be built before opening the video extraction window.", "Note",
@@ -2742,10 +2955,10 @@ namespace GI_Subtitles.Views
         }
 
         // Modify the InitializeHotkeys method
-        public void InitializeHotkeys()
+        public void InitializeHotkeys(bool reset = false)
         {
             // Load the hotkeys from the settings
-            var settings = HotkeySettingsManager.LoadSettings();
+            var settings = reset ? HotkeySettingsManager.GetDefaultSettings() : HotkeySettingsManager.LoadSettings();
 
             // Create the available key list (A-Z)
             var availableKeys = Enumerable.Range(65, 26).Select(c => (char)c).ToList();
@@ -2771,6 +2984,7 @@ namespace GI_Subtitles.Views
                         Id = h.Id,
                         Description = string.IsNullOrEmpty(localizedDescription) ? h.Description : localizedDescription,
                         IsCtrl = h.IsCtrl,
+                        IsAlt = h.IsAlt,
                         IsShift = h.IsShift,
                         SelectedKey = h.SelectedKey,
                         AvailableKeys = availableKeys
@@ -2787,14 +3001,27 @@ namespace GI_Subtitles.Views
         }
 
         // Modify the SaveButton_Click method, add the function to save to the file
+        private bool TrySaveHotkeys(HotkeySettings settings)
+        {
+            try
+            {
+                HotkeySettingsManager.SaveSettings(settings);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                System.Windows.MessageBox.Show(ex.Message, "Cannot save hotkey settings", MessageBoxButton.OK, MessageBoxImage.Error);
+                return false;
+            }
+        }
+
         private void SaveButton_Click(object sender, RoutedEventArgs e)
         {
-            // Verify each hotkey: must contain Ctrl or Shift
             foreach (var hotkey in _hotkeys)
             {
-                if (!hotkey.IsCtrl && !hotkey.IsShift)
+                if (!hotkey.IsCtrl && !hotkey.IsShift && !hotkey.IsAlt)
                 {
-                    System.Windows.MessageBox.Show($"The hotkey \"{hotkey.Description}\" must contain Ctrl or Shift.",
+                    System.Windows.MessageBox.Show($"The hotkey \"{hotkey.Description}\" must contain Ctrl, Alt or Shift.",
                                     "Invalid hotkey", MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
@@ -2825,12 +3052,13 @@ namespace GI_Subtitles.Views
                     Id = h.Id,
                     Description = h.Description,
                     IsCtrl = h.IsCtrl,
+                    IsAlt = h.IsAlt,
                     IsShift = h.IsShift,
                     SelectedKey = h.SelectedKey
                 }).ToList()
             };
 
-            HotkeySettingsManager.SaveSettings(settings);
+            if (!TrySaveHotkeys(settings)) return;
             RegisterAllHotkeys();
 
             System.Windows.MessageBox.Show("Hotkey settings saved.", "Save successful",
@@ -2888,6 +3116,8 @@ namespace GI_Subtitles.Views
         {
             uint modifiers = 0;
             if (hotkey.IsCtrl) modifiers |= MOD_CTRL;
+            if (hotkey.IsAlt) modifiers |= 0x0001;
+            if (hotkey.Id == HotkeySettingsManager.FavoriteId) modifiers |= 0x4000; // MOD_NOREPEAT
             if (hotkey.IsShift) modifiers |= MOD_SHIFT;
 
             // Use this custom conversion method
@@ -2917,7 +3147,8 @@ namespace GI_Subtitles.Views
             if (System.Windows.MessageBox.Show("Are you sure you want to restore the default hotkey settings?", "Confirm restore default",
                                MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
             {
-                InitializeHotkeys();
+                if (!TrySaveHotkeys(HotkeySettingsManager.GetDefaultSettings())) return;
+                InitializeHotkeys(reset: true);
                 RegisterAllHotkeys();
             }
         }
@@ -2973,7 +3204,7 @@ namespace GI_Subtitles.Views
             {
                 try
                 {
-                    engine.Dispose();
+                    _models.Dispose();
                 }
                 catch
                 {
@@ -3273,17 +3504,37 @@ namespace GI_Subtitles.Views
 
         private void RecognizeDialogueOptionsCheckBox_Checked(object sender, RoutedEventArgs e)
         {
-            if (!_uiLangInitialized || _syncingLayoutUi)
+            if (!_uiLangInitialized || _syncingLayoutUi || Game != _overlaySession.AppliedGame ||
+                !GameWindowLocator.SupportsCaptureIdentity(Game))
             {
                 return;
             }
 
-            _overlaySession.SetDialogueOptionScan(RecognizeDialogueOptionsCheckBox.IsChecked == true);
+            bool enabled = RecognizeDialogueOptionsCheckBox.IsChecked == true;
+            _overlaySession.SetDialogueOptionScan(enabled);
+            if (!enabled)
+            {
+                _mainWindow?.ResetDialogueOptions();
+                _mainWindow?.ForgetDialogueLearning(_overlaySession.AppliedGame);
+            }
             RefreshExtraPathDisplayRows();
+        }
+
+        private void RefreshDialogueOptionAvailability()
+        {
+            // The selector is pending until Apply. Do not toggle or erase learning
+            // for the outgoing game while the user is configuring another one.
+            bool applied = Game == _overlaySession.AppliedGame;
+            bool supported = GameWindowLocator.SupportsCaptureIdentity(Game);
+            DialogueOptionScanPanel.IsEnabled = applied && supported;
+            DialogueOptionPendingGameHint.SetResourceReference(System.Windows.Controls.TextBlock.TextProperty,
+                supported ? "Config_DialogueOptionsPendingGame" : "Config_DialogueOptionsUnsupported");
+            DialogueOptionPendingGameHint.Visibility = applied && supported ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void RefreshAppliedLayoutUi()
         {
+            RefreshDialogueOptionAvailability();
             _syncingLayoutUi = true;
             try
             {
@@ -3294,7 +3545,8 @@ namespace GI_Subtitles.Views
 
                 if (RecognizeDialogueOptionsCheckBox != null)
                 {
-                    RecognizeDialogueOptionsCheckBox.IsChecked = _overlaySession.DialogueOptionScanOn;
+                    RecognizeDialogueOptionsCheckBox.IsChecked = GameWindowLocator.SupportsCaptureIdentity(_overlaySession.AppliedGame)
+                        && _overlaySession.DialogueOptionScanOn;
                 }
             }
             finally
@@ -3359,19 +3611,7 @@ namespace GI_Subtitles.Views
                 _overlaySession.DarkScreenDisplay.IsValid,
                 _overlaySession.ArmedTarget == OverlayAdjustTarget.DarkScreenDisplay);
 
-            bool genshin = _overlaySession.IsAppliedGenshin;
-            if (!genshin && _overlaySession.ArmedTarget == OverlayAdjustTarget.DialogueOptionDisplay)
-            {
-                _overlaySession.CancelRegionAdjust();
-            }
-
-            if (DialogueOptionScanPanel != null)
-            {
-                DialogueOptionScanPanel.Visibility = genshin ? Visibility.Visible : Visibility.Collapsed;
-            }
-
-            bool dialogueScanOn = genshin
-                && RecognizeDialogueOptionsCheckBox != null
+            bool dialogueScanOn = RecognizeDialogueOptionsCheckBox != null
                 && RecognizeDialogueOptionsCheckBox.IsChecked == true;
             if (DialogueOptionDisplayRow != null)
             {
@@ -3428,21 +3668,62 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void Hyperlink_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
+        internal static string EnsureLanguagePackFolder(string root, string game)
+        {
+            if (string.IsNullOrWhiteSpace(game) || game.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                game.EndsWith(".") || game != game.Trim())
+                throw new ArgumentException(nameof(game));
+
+            return Directory.CreateDirectory(Path.Combine(root, game)).FullName;
+        }
+
+        private string PrepareLanguagePackFolder()
         {
             try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = e.Uri.AbsoluteUri,
-                    UseShellExecute = true // Must be true to open in the default browser
-                });
+                string folder = EnsureLanguagePackFolder(dataDir, Game);
+                LanguagePackFolderPath.Text = folder;
+                return folder;
             }
             catch (Exception ex)
             {
-                Logger.Log.Error(ex);
+                LanguagePackFolderPath.Text = string.Format((string)FindResource("Link_OpenFailed"), Game);
+                ShowLinkError(Game, ex);
+                return null;
             }
+        }
+
+        private void LanguagePackFolder_Click(object sender, RoutedEventArgs e)
+        {
             e.Handled = true;
+            string folder = PrepareLanguagePackFolder();
+            if (folder != null) OpenLink(folder);
+        }
+
+        private void Hyperlink_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
+        {
+            e.Handled = true;
+            OpenLink(e.Uri.AbsoluteUri);
+        }
+
+        private void OpenLink(string target)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                ShowLinkError(target, ex);
+            }
+        }
+
+        private void ShowLinkError(string target, Exception ex)
+        {
+            Logger.Log.Error(ex);
+            string message = string.Format((string)FindResource("Link_OpenFailed"), target);
+            System.Windows.MessageBox.Show(this, message + Environment.NewLine + ex.Message, Title,
+                MessageBoxButton.OK, MessageBoxImage.Error);
         }
 
         private void SubtitleColor_Click(object sender, RoutedEventArgs e)
@@ -3454,6 +3735,11 @@ namespace GI_Subtitles.Views
             };
             colorWindow.ShowDialog();
             SubtitleStylePreview.Foreground = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["SubtitleForegroundBrush"];
+        }
+
+        private void Favorites_Click(object sender, RoutedEventArgs e)
+        {
+            FavoritesWindow.Open(_mainWindow, _supportedGames);
         }
 
         private void TextSearch_Click(object sender, RoutedEventArgs e)

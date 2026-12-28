@@ -20,6 +20,10 @@
     <sys:String x:Key="Local_File_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">Local Files</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">Repository</sys:String>
     <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">Last Modified:</sys:String>
+    <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">Slow download? Get the language pack for your game from</sys:String>
+    <sys:String x:Key="Download_Quark" xmlns:sys="clr-namespace:System;assembly=mscorlib">Quark Drive</sys:String>
+    <sys:String x:Key="Download_Install" xmlns:sys="clr-namespace:System;assembly=mscorlib">and place its files in the folder below.</sys:String>
+    <sys:String x:Key="Link_OpenFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">Could not open {0}</sys:String>
     <sys:String x:Key="Download_Input_Lang" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Input Language:</sys:String>
     <sys:String x:Key="Download_Output_Lang" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Output Language:</sys:String>
     <sys:String x:Key="Download_AutoResolved" xmlns:sys="clr-namespace:System;assembly=mscorlib">Auto-discovered from catalog ({0})</sys:String>
@@ -27,7 +31,8 @@
 
     <sys:String x:Key="Status_Loading" xmlns:sys="clr-namespace:System;assembly=mscorlib">Loading data...</sys:String>
 
-    <sys:String x:Key="Btn_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">Sync</sys:String>
+    <sys:String x:Key="Btn_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">Check update date</sys:String>
+    <sys:String x:Key="RepositoryDateUnavailable" xmlns:sys="clr-namespace:System;assembly=mscorlib">Update date unavailable. Check the repository URL and network connection.</sys:String>
     <sys:String x:Key="Btn_Download_All" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Data</sys:String>
     <sys:String x:Key="Btn_Download_Input" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Input</sys:String>
     <sys:String x:Key="Btn_Download_Output" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download Output</sys:String>
@@ -39,7 +44,7 @@
     <sys:String x:Key="Btn_Save" xmlns:sys="clr-namespace:System;assembly=mscorlib">Save</sys:String>
     <sys:String x:Key="Btn_ResetDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">Default</sys:String>
 
-    <sys:String x:Key="Help_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">Synchronize with the remote repository to obtain the latest language packs and metadata.</sys:String>
+    <sys:String x:Key="Help_Sync" xmlns:sys="clr-namespace:System;assembly=mscorlib">Check when the selected game’s language repository was last updated without downloading files.</sys:String>
     <sys:String x:Key="Help_Download_All" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download the recognition language, output language, and second output language in one action when enabled.</sys:String>
     <sys:String x:Key="Help_Download_Input" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download the language pack or vocabulary resources for the current 'Recognition Language'.</sys:String>
     <sys:String x:Key="Help_Download_Output" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download the translation/replacement resources for the current 'Output Language'.</sys:String>
@@ -191,7 +196,9 @@
     <sys:String x:Key="Config_RecognizeDarkScreenSubtitles" xmlns:sys="clr-namespace:System;assembly=mscorlib">Recognize dark-screen subtitles</sys:String>
     <sys:String x:Key="Config_RecognizeDarkScreenSubtitles_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">On dark cutscenes, detects the horizontal area containing the original subtitles and shows the translation. Without a fixed display area, the translation follows this detected band. This is separate from region pairs and dialogue-option recognition.</sys:String>
     <sys:String x:Key="Config_RecognizeDialogueOptions" xmlns:sys="clr-namespace:System;assembly=mscorlib">Recognize dialogue choices</sys:String>
-    <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">Automatically locates dialogue choices and voices the option selected with the mouse.</sys:String>
+    <sys:String x:Key="Config_DialogueOptionsPendingGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">Click Apply to switch games before changing dialogue choice settings.</sys:String>
+    <sys:String x:Key="Config_DialogueOptionsUnsupported" xmlns:sys="clr-namespace:System;assembly=mscorlib">Dialogue choice recognition is unavailable because the foreground window for this game cannot be identified.</sys:String>
+    <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">Works only while this game is in the foreground. Hover for a translation or click directly. With voice playback enabled, only confirmed choices are read aloud.&#10;The app learns where choices appear and how they look from confirmed selections. It saves only summary data on this device, without screenshots or mouse trails. Turning this off clears the learned data for this game.</sys:String>
     <sys:String x:Key="ExtraPath_BoxDisplay" xmlns:sys="clr-namespace:System;assembly=mscorlib">Box display region</sys:String>
     <sys:String x:Key="ExtraPath_ClearDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">Reset to default</sys:String>
     <sys:String x:Key="ExtraPath_DialogueFollowVoicePrimary" xmlns:sys="clr-namespace:System;assembly=mscorlib">Follows the voice source</sys:String>
@@ -357,4 +364,25 @@
     <sys:String x:Key="Config_CaptureDwm" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM game window (default)</sys:String>
     <sys:String x:Key="Config_CaptureLegacy" xmlns:sys="clr-namespace:System;assembly=mscorlib">Screen capture (legacy)</sys:String>
     <sys:String x:Key="Config_CaptureHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM captures the game window without a capture border. Switch to legacy capture if needed; it includes other windows covering the game. Changes apply immediately.</sys:String>
+    <sys:String x:Key="Hotkey_9007_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">Save last matched subtitle</sys:String>
+    <sys:String x:Key="Favorites_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">Favorites</sys:String>
+    <sys:String x:Key="Favorites_Add" xmlns:sys="clr-namespace:System;assembly=mscorlib">Save dialogue</sys:String>
+    <sys:String x:Key="Favorites_None" xmlns:sys="clr-namespace:System;assembly=mscorlib">No matched subtitle yet</sys:String>
+    <sys:String x:Key="Favorites_Saved" xmlns:sys="clr-namespace:System;assembly=mscorlib">Saved to favorites</sys:String>
+    <sys:String x:Key="Favorites_Exists" xmlns:sys="clr-namespace:System;assembly=mscorlib">Already saved</sys:String>
+    <sys:String x:Key="Favorites_Error" xmlns:sys="clr-namespace:System;assembly=mscorlib">Could not save. Check the favorites database or log.</sys:String>
+    <sys:String x:Key="Favorites_Search" xmlns:sys="clr-namespace:System;assembly=mscorlib">Search dialogue, translation or game</sys:String>
+    <sys:String x:Key="Favorites_Games" xmlns:sys="clr-namespace:System;assembly=mscorlib">All games</sys:String>
+    <sys:String x:Key="Favorites_Pairs" xmlns:sys="clr-namespace:System;assembly=mscorlib">All language pairs</sys:String>
+    <sys:String x:Key="Favorites_Empty" xmlns:sys="clr-namespace:System;assembly=mscorlib">No favorites yet</sys:String>
+    <sys:String x:Key="Favorites_EmptyHint" xmlns:sys="clr-namespace:System;assembly=mscorlib">Use the save hotkey or add dialogue from the activity log or text search.</sys:String>
+    <sys:String x:Key="Favorites_NoResults" xmlns:sys="clr-namespace:System;assembly=mscorlib">No matching favorites</sys:String>
+    <sys:String x:Key="Favorites_Reset" xmlns:sys="clr-namespace:System;assembly=mscorlib">Clear filters</sys:String>
+    <sys:String x:Key="Favorites_Copy" xmlns:sys="clr-namespace:System;assembly=mscorlib">Copy both</sys:String>
+    <sys:String x:Key="Favorites_Copied" xmlns:sys="clr-namespace:System;assembly=mscorlib">Copied both texts</sys:String>
+    <sys:String x:Key="Favorites_Remove" xmlns:sys="clr-namespace:System;assembly=mscorlib">Remove</sys:String>
+    <sys:String x:Key="Favorites_Confirm" xmlns:sys="clr-namespace:System;assembly=mscorlib">Remove this dialogue from favorites?</sys:String>
+    <sys:String x:Key="Favorites_Count" xmlns:sys="clr-namespace:System;assembly=mscorlib">Showing {0} of {1}</sys:String>
+    <sys:String x:Key="Favorites_Recent" xmlns:sys="clr-namespace:System;assembly=mscorlib">Newest first</sys:String>
+    <sys:String x:Key="Favorites_Retry" xmlns:sys="clr-namespace:System;assembly=mscorlib">Reload</sys:String>
 </ResourceDictionary>

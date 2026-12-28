@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using GI_Subtitles.Common;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -73,10 +74,63 @@ namespace GI_Test
 
             Assert.IsTrue(EndfieldTextMapSource.TryCreateManifestUri(firstChunk, out Uri manifestUri));
             Assert.AreEqual(root + "manifest.json", manifestUri.AbsoluteUri);
+            var chunks = EndfieldTextMapSource.ParseChunkUris(firstChunk, manifest, out var counts);
             CollectionAssert.AreEqual(
                 new[] { root + "zh-CN/000.json", root + "zh-CN/002.json", root + "zh-CN/001.json" },
-                EndfieldTextMapSource.ParseChunkUris(firstChunk, manifest)
-                    .Select(uri => uri.AbsoluteUri).ToArray());
+                chunks.Select(uri => uri.AbsoluteUri).ToArray());
+            CollectionAssert.AreEqual(new[] { 2, 3, 1 }, counts.ToArray());
+        }
+
+        [TestMethod]
+        [DataRow("null")]
+        [DataRow("{\"file\":\"en/000.json\",\"count\":1}")]
+        [DataRow("{\"file\":\"en/001.json\",\"count\":1.25}")]
+        public void ManifestRejectsMalformedOrDuplicateChunks(string extraChunk)
+        {
+            var first = new Uri("https://raw.githubusercontent.com/cmyyx/cep-assets/main/en/000.json");
+            string json = "{\"locales\":{\"en\":{\"chunks\":[{\"file\":\"en/000.json\",\"count\":1}," +
+                extraChunk + "]}}}";
+            Assert.ThrowsExactly<InvalidOperationException>(() => EndfieldTextMapSource.ParseChunkUris(first, json));
+        }
+
+        [TestMethod]
+        [DataRow("{\"1\":\"first\"}", null)]
+        [DataRow("{\"1\":\"first\",\"2\":\"\"}", "{\"3\":\"third\"}")]
+        [DataRow("{\"1\":\"first\"}", "{\"2\":\"second\",\"3\":\"third\",\"4\":\"fourth\"}")]
+        [DataRow("{\"1\":\"first\",\"2\":\"\"}", "{\"2\":\"second\",\"3\":\"third\"}")]
+        public void ManifestCountsCheckedPerDownloadedChunkBeforeRewriteAndOnRetry(string main, string extra)
+        {
+            var first = new Uri("https://raw.githubusercontent.com/cmyyx/cep-assets/main/en/000.json");
+            string json = "{\"locales\":{\"en\":{\"chunks\":[{\"file\":\"en/000.json\",\"count\":2}" +
+                (extra == null ? "" : ",{\"file\":\"en/001.json\",\"count\":2}") + "]}}}";
+            EndfieldTextMapSource.ParseChunkUris(first, json, out var counts);
+            string primary = Path.GetTempFileName();
+            string secondary = primary + ".part1";
+            var others = extra == null ? Array.Empty<string>() : new[] { secondary };
+            try
+            {
+                File.WriteAllText(primary, main);
+                if (extra != null) File.WriteAllText(secondary, extra);
+                Action merge = () => TextMapNormalizer.MergeIdContentArrayFiles(
+                    primary, others, allowEmptyPatches: false, expectedCounts: counts);
+                var error = Assert.ThrowsExactly<InvalidDataException>(merge);
+                StringAssert.Contains(error.Message, Path.GetFileName(primary));
+                Assert.AreEqual(main, File.ReadAllText(primary));
+                Assert.IsFalse(File.Exists(primary + ".normalized"));
+
+                // Empty translations still occupy an ID in the manifest.
+                File.WriteAllText(primary, "{\"1\":\"first\",\"2\":\"\"}");
+                if (extra != null) File.WriteAllText(secondary, "{\"3\":\"third\",\"4\":\"fourth\"}");
+                merge();
+                string result = File.ReadAllText(primary);
+                StringAssert.Contains(result, "\"2\":\"\"");
+                if (extra != null) StringAssert.Contains(result, "\"4\":\"fourth\"");
+            }
+            finally
+            {
+                File.Delete(primary);
+                File.Delete(secondary);
+            }
         }
 
         [TestMethod]

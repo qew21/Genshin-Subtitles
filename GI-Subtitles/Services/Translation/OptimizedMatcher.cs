@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using GI_Subtitles.Common;
 using GI_Subtitles.Models;
 
@@ -15,6 +16,7 @@ namespace GI_Subtitles.Services.Translation
         // Use long hash as key to avoid creating millions of string objects
         private readonly Dictionary<long, List<int>> _ngramIndex;
         private readonly int[] _shortKeysIndices;
+        private readonly ILookup<int, int> _subtitlePrefixes;
         private readonly Dictionary<string, string> ContentDict;
         private const int MaxPrefixMatchLengthFactor = 2;
 
@@ -115,6 +117,7 @@ namespace GI_Subtitles.Services.Translation
             foreach (var postings in _ngramIndex.Values) postings.TrimExcess();
             _ngramIndex = new Dictionary<long, List<int>>(_ngramIndex);
             _shortKeysIndices = shortKeysList.ToArray();
+            _subtitlePrefixes = IndexSubtitlePrefixes();
             Loaded = true;
         }
 
@@ -132,6 +135,7 @@ namespace GI_Subtitles.Services.Translation
             _shortKeysIndices = shortKeysIndices ?? throw new ArgumentNullException(nameof(shortKeysIndices));
             isEng = isEnglish;
             _ngramSize = ngramSize;
+            _subtitlePrefixes = IndexSubtitlePrefixes();
             Loaded = true;
         }
 
@@ -140,6 +144,160 @@ namespace GI_Subtitles.Services.Translation
         internal int[] ShortKeysIndices => _shortKeysIndices;
         internal Dictionary<string, string> ContentDictionary => ContentDict;
         internal int NgramSize => _ngramSize;
+
+        internal static string SubtitleLetters(string text)
+        {
+            var letters = new StringBuilder(text.Length);
+            foreach (char c in text.Normalize(NormalizationForm.FormKC))
+                if (char.IsLetterOrDigit(c)) letters.Append(char.ToUpperInvariant(c));
+            return letters.ToString();
+        }
+
+        // Given a settled, imperfect OCR line, align its end to the source
+        // before testing uniqueness. An inserted glyph must not count as
+        // evidence for the first unseen character of a branching sentence.
+        internal static int AlignSubtitlePrefix(string visible, string source, out int distance)
+        {
+            int common = 0;
+            while (common < visible.Length && common < source.Length && visible[common] == source[common])
+                common++;
+            int remaining = visible.Length - common;
+            int[] edits = new int[remaining + 1];
+            for (int i = 0; i <= remaining; i++) edits[i] = i;
+            distance = remaining;
+            int best = common;
+            for (int j = common; j < source.Length && j - visible.Length < distance; j++)
+            {
+                int diagonal = edits[0]++;
+                for (int i = 1; i <= remaining; i++)
+                {
+                    int old = edits[i];
+                    edits[i] = Math.Min(Math.Min(old, edits[i - 1]) + 1,
+                        diagonal + (visible[common + i - 1] == source[j] ? 0 : 1));
+                    diagonal = old;
+                }
+                if (edits[remaining] < distance)
+                {
+                    distance = edits[remaining];
+                    best = j + 1;
+                }
+            }
+            return best;
+        }
+
+        // The ordinary search index keeps Chinese punctuation. A gram spanning
+        // a missing comma could therefore hide the other branch. Index just
+        // the first significant letters of each line, also on cache loads.
+        private ILookup<int, int> IndexSubtitlePrefixes() =>
+            Enumerable.Range(0, _entries.Length).ToLookup(i =>
+                SubtitleBucket(_entries[i].OriginalKey.Normalize(NormalizationForm.FormKC)));
+
+        private int SubtitleBucket(string normalized)
+        {
+            int hash = 0, count = 0;
+            foreach (char c in normalized)
+            {
+                if (!char.IsLetterOrDigit(c)) continue;
+                hash = unchecked(hash * 397 + char.ToUpperInvariant(c));
+                if (++count == _ngramSize) break;
+            }
+            return hash & 0x3fff; // Bound bucket count, then verify the complete prefix below.
+        }
+
+        internal bool HasUniqueSubtitlePrefix(string prefix, string matchedKey)
+        {
+            if (prefix.Length < _ngramSize) return false;
+            foreach (int id in _subtitlePrefixes[SubtitleBucket(prefix)])
+            {
+                string candidate = _entries[id].OriginalKey;
+                if (string.Equals(candidate, matchedKey, StringComparison.Ordinal)) continue;
+                int index = 0;
+                foreach (char c in candidate.Normalize(NormalizationForm.FormKC))
+                {
+                    if (!char.IsLetterOrDigit(c)) continue;
+                    if (char.ToUpperInvariant(c) != prefix[index]) break;
+                    if (++index == prefix.Length) return false;
+                }
+            }
+            return true;
+        }
+
+        private static string ChoiceText(string normalized, bool keepPunctuation = false)
+        {
+            var text = new StringBuilder(normalized.Length);
+            for (int i = 0; i < normalized.Length; i++)
+            {
+                char c = normalized[i];
+                if (char.IsWhiteSpace(c)) continue;
+                // Do not collapse signed values, percentages or decimals into
+                // a different answer when dropping sentence punctuation.
+                if (!keepPunctuation && char.IsPunctuation(c) && c != '-' && c != '%' &&
+                    (i + 1 == normalized.Length || !char.IsDigit(normalized[i + 1]))) continue;
+                text.Append(char.ToUpperInvariant(c));
+            }
+            return text.ToString();
+        }
+
+        // A button is a complete choice. The progressive subtitle matcher may
+        // accept a prefix or even substitute a different short answer.
+        internal string FindChoiceMatch(string input, out string key)
+        {
+            key = string.Empty;
+            if (string.IsNullOrWhiteSpace(input)) return string.Empty;
+            if (ContentDict.TryGetValue(input, out string exact))
+            {
+                if (string.IsNullOrWhiteSpace(exact)) return string.Empty;
+                key = input;
+                return exact;
+            }
+
+            string normalized = input.Normalize(NormalizationForm.FormKC);
+            string text = ChoiceText(normalized);
+            if (text.Length == 0) return string.Empty;
+            string full = ChoiceText(normalized, true);
+            int shortLimit = isEng ? 8 : 5;
+            int budget = text.Length <= shortLimit ? 0 : Math.Min(3, Math.Max(1, text.Length / 10));
+            int bestId = -1, bestDistance = int.MaxValue;
+            bool ambiguous = false;
+
+            void Consider(int id)
+            {
+                if (id == bestId) return;
+                var entry = _entries[id];
+                string source = entry.OriginalKey.Normalize(NormalizationForm.FormKC);
+                if (source.Length < text.Length) return;
+                string candidate = ChoiceText(source);
+                if (candidate.Length != text.Length) return;
+                int distance = 0;
+                // Only tolerate isolated substitutions in longer answers.
+                // Insertions or deletions can flip the meaning of a choice.
+                for (int i = 0; i < text.Length; i++)
+                {
+                    if (text[i] == candidate[i]) continue;
+                    if (++distance > budget || distance > bestDistance ||
+                        !char.IsLetter(text[i]) || !char.IsLetter(candidate[i])) return;
+                }
+                if (distance == 0 && ChoiceText(source, true) == full) distance = -1;
+                if (distance < bestDistance)
+                {
+                    bestId = id;
+                    bestDistance = distance;
+                    ambiguous = false;
+                }
+                else if (distance == bestDistance) ambiguous = true;
+            }
+
+            // The prefix bucket covers punctuation, spacing and very short
+            // choices. Use the existing postings for errors in the first word.
+            foreach (int id in _subtitlePrefixes[SubtitleBucket(normalized)]) Consider(id);
+            if (bestDistance > 0 && budget > 0)
+                foreach (int id in FindDialogueCandidates(NormalizeInput(normalized, isEng))) Consider(id);
+
+            if (bestId < 0 || ambiguous || string.IsNullOrWhiteSpace(_entries[bestId].Value))
+                return string.Empty;
+            key = _entries[bestId].OriginalKey;
+            return _entries[bestId].Value;
+        }
 
         public string FindClosestMatch(string input, out string Key)
         {

@@ -250,48 +250,13 @@ namespace Screenshot
 
             var options = new ScreenshotOptions();
 
-            // 1. Loop through the screens again to get the physical boundary start point (minLeft/Top) and the main screen scale (MainScale)
-            // Must be completely consistent with the logic in CaptureAllScreens
-            var screens = Screen.AllScreens;
-            double minLeft = double.MaxValue;
-            double minTop = double.MaxValue;
-            double maxRight = double.MinValue;
-            double maxBottom = double.MinValue;
-            double mainScaleX = 1.0;
-            double mainScaleY = 1.0;
-
-            foreach (var screen in screens)
+            var desktop = SystemInformation.VirtualScreen;
+            var screens = Screen.AllScreens.Select(screen => new ScreenScale
             {
-                var scale = GetScreenScale(screen);
-
-                DebugLogger.Log($"Screen: {screen.DeviceName}, Main screen: {screen.Primary}, Bounds: {screen.Bounds}, Scale: {scale.ScaleX:F2},{scale.ScaleY:F2}");
-
-                if (screen.Primary)
-                {
-                    mainScaleX = scale.ScaleX;
-                    mainScaleY = scale.ScaleY;
-                }
-
-                minLeft = Math.Min(minLeft, screen.Bounds.Left);
-                minTop = Math.Min(minTop, screen.Bounds.Top);
-                maxRight = Math.Max(maxRight, screen.Bounds.Right);
-                maxBottom = Math.Max(maxBottom, screen.Bounds.Bottom);
-            }
-
-            DebugLogger.Log($"Virtual screen physical boundary: Left={minLeft}, Top={minTop}, Right={maxRight}, Bottom={maxBottom}");
-            DebugLogger.Log($"Main screen scale: X={mainScaleX}, Y={mainScaleY}");
-
-            // 2. Capture the full screen image
-            var bitmap = CaptureAllScreens();
-
-            // 3. Calculate the logical coordinates for the window to display
-            // The (0,0) of the window corresponds to the physical pixels of (minLeft, minTop)
-            double windowLeft = minLeft / mainScaleX;
-            double windowTop = minTop / mainScaleY;
-            double windowWidth = (maxRight - minLeft) / mainScaleX;
-            double windowHeight = (maxBottom - minTop) / mainScaleY;
-
-            DebugLogger.Log($"Mask window logical coordinates (WPF): Left={windowLeft}, Top={windowTop}, Width={windowWidth}, Height={windowHeight}");
+                PhysicalBounds = new Rect(screen.Bounds.X, screen.Bounds.Y, screen.Bounds.Width, screen.Bounds.Height)
+            }).ToList();
+            var bitmap = CaptureMultiScreen(new Rect(desktop.X, desktop.Y, desktop.Width, desktop.Height), screens);
+            var promptScreen = Screen.FromPoint(System.Windows.Forms.Cursor.Position).Bounds;
 
             var window = new RegionSelectionWindow
             {
@@ -307,14 +272,17 @@ namespace Screenshot
                     Source = bitmap,
                     Opacity = options.BackgroundOpacity
                 },
-                InnerBorder = { BorderBrush = options.SelectionRectangleBorderBrush },
-                // Important: ensure that the window position covers all screens and the coordinate system is aligned
-                Left = windowLeft,
-                Top = windowTop,
-                Width = windowWidth,
-                Height = windowHeight
+                InnerBorder = { BorderBrush = options.SelectionRectangleBorderBrush }
             };
 
+            var handle = new WindowInteropHelper(window).EnsureHandle();
+            string error = null;
+            if (!DesktopWindow.FitWindow(handle, desktop, message => error = message))
+            {
+                window.Close();
+                throw new InvalidOperationException(error);
+            }
+            window.Loaded += (sender, args) => window.PlacePrompt(promptScreen);
             window.ShowDialog();
 
             if (window.WasSkipped)
@@ -324,40 +292,9 @@ namespace Screenshot
                 return Rect.Empty;
             }
 
-            if (window.SelectedRegion == null)
-            {
-                DebugLogger.Log("User cancelled the screenshot");
-                return Rect.Empty;
-            }
-
-            // logicalRegion is the coordinates relative to the Window (0,0)
-            // or is it relative to the Screen coordinates? This depends on the implementation of RegionSelectionWindow.
-            // Assume that SelectedRegion returns the coordinates relative to the Window Client Area (usually Canvas.Left/Top)
-            var selectionInWindow = window.SelectedRegion.Value;
-
-            DebugLogger.Log($"User selected region (relative to the window): X={selectionInWindow.X}, Y={selectionInWindow.Y}, W={selectionInWindow.Width}, H={selectionInWindow.Height}");
-
-            // ============================================================
-            // Core fix logic
-            // ============================================================
-
-            // 1. Restore to the physical pixel size of "relative to the full screen bitmap"
-            // Because the background image is uniformly scaled down by MainScale, so uniformly scaled back by MainScale
-            double physicalX_Relative = selectionInWindow.X * mainScaleX;
-            double physicalY_Relative = selectionInWindow.Y * mainScaleY;
-            double physicalW = selectionInWindow.Width * mainScaleX;
-            double physicalH = selectionInWindow.Height * mainScaleY;
-
-            // 2. Add the starting offset of the "full screen bitmap" in the real physical world (minLeft, minTop)
-            // This is to get the absolute physical coordinates needed by CopyFromScreen
-            double finalPhysicalX = minLeft + physicalX_Relative;
-            double finalPhysicalY = minTop + physicalY_Relative;
-
-            var finalRect = new Rect(finalPhysicalX, finalPhysicalY, physicalW, physicalH);
-
-            DebugLogger.Log($"Calculated physical region (CopyFromScreen): X={finalRect.X}, Y={finalRect.Y}, W={finalRect.Width}, H={finalRect.Height}");
-
-            return finalRect;
+            if (SystemInformation.VirtualScreen != desktop)
+                throw new InvalidOperationException("框选期间屏幕布局已变化，请重新框选。");
+            return window.SelectedPixels ?? Rect.Empty;
         }
 
         // Release unmanaged resources

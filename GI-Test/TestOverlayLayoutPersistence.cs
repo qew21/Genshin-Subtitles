@@ -252,7 +252,7 @@ namespace GI_Test
         }
 
         [TestMethod]
-        public void NonGenshinGame_IgnoresDialogueOptionDisplayAndScan()
+        public void OtherGamesDoNotInheritGlobalGenshinDialogueSettings()
         {
             var settings = new MemoryConfigMap();
             settings.Set(ConfigRegionPairStore.DialogueOptionDisplayConfigKey, new OverlayRect(8, 9, 120, 30));
@@ -261,6 +261,41 @@ namespace GI_Test
             var starRail = new ConfigRegionPairStore(settings, "StarRail");
             Assert.IsFalse(starRail.ReadDialogueOptionDisplay().IsValid);
             Assert.IsFalse(starRail.ReadDialogueOptionScan());
+            starRail.WriteDialogueOptionScan(true);
+            starRail.WriteDialogueOptionDisplay(new OverlayRect(70, 80, 160, 40));
+            var reloaded = new ConfigRegionPairStore(settings, "StarRail");
+            Assert.IsTrue(reloaded.ReadDialogueOptionScan());
+            Assert.AreEqual(70, reloaded.ReadDialogueOptionDisplay().X);
+            Assert.AreEqual(8, settings.Get<OverlayRect>(ConfigRegionPairStore.DialogueOptionDisplayConfigKey, null).X);
+        }
+
+        [TestMethod]
+        public void LegacyHiddenToggleCannotEnableOtherGamesUntilExplicitlyConfigured()
+        {
+            var settings = new MemoryConfigMap();
+            var existing = OverlayLayoutPersistence.Unconfigured();
+            existing.RecognizeDialogueOptions = true;
+            existing.DialogueOptionDisplay = new OverlayRect(17, 30, 400, 80);
+            existing.RegionPairs.Add(new RegionPairRecord { Id = 1, Capture = new OverlayRect(90, 100, 500, 60) });
+            settings.Set(OverlayLayoutPersistence.LayoutsConfigKey,
+                new Dictionary<string, OverlayLayoutRecord> { ["Zenless"] = existing, ["Genshin"] = existing });
+            settings.Set(OverlayLayoutPersistence.MigrationVersionConfigKey, 1);
+
+            var zenless = new ConfigRegionPairStore(settings, "Zenless");
+            Assert.IsFalse(zenless.ReadDialogueOptionScan());
+            Assert.IsTrue(new ConfigRegionPairStore(settings, "Genshin").ReadDialogueOptionScan());
+            zenless.WriteDarkScreenScan(false);
+            zenless.SwitchGame("StarRail");
+            zenless.SwitchGame("Zenless");
+            Assert.IsFalse(zenless.ReadDialogueOptionScan());
+            Assert.AreEqual(90, zenless.ReadPairs()[0].Capture.X);
+            Assert.AreEqual(17, zenless.ReadDialogueOptionDisplay().X);
+            Assert.IsTrue(OverlayLayoutPersistence.Read(settings, "Zenless").RecognizeDialogueOptions);
+            zenless.WriteDialogueOptionScan(true);
+            var reloaded = new ConfigRegionPairStore(settings, "Zenless");
+            Assert.IsTrue(reloaded.ReadDialogueOptionScan());
+            Assert.IsFalse(reloaded.ReadDarkScreenScan());
+            Assert.AreEqual(17, reloaded.ReadDialogueOptionDisplay().X);
         }
 
         private sealed class MemoryConfigMap : IConfigMap

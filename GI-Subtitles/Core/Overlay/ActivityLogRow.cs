@@ -62,6 +62,8 @@ namespace GI_Subtitles.Core.Overlay
             IsRepeat = isRepeat;
         }
 
+        internal Favorites.Dialogue FavoriteText { get; set; }
+
         public DateTime UtcTimestamp { get; }
 
         public OperatorJob Job

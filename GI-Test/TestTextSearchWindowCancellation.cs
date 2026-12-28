@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using GI_Subtitles.Models;
 using GI_Subtitles.Services.Translation;
@@ -17,6 +19,64 @@ namespace GI_Test
     [TestClass]
     public class TestTextSearchWindowCancellation
     {
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowEnabled(IntPtr handle);
+
+        [TestMethod]
+        [Timeout(30000)]
+        public void ReopeningModalSettingsKeepsExistingFavoritesAndSearchInteractive()
+        {
+            GetDispatcher().Invoke(() =>
+            {
+                string directory = Path.Combine(Path.GetTempPath(), "GI-Tools-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(directory);
+                var store = new GI_Subtitles.Core.Favorites.FavoriteStore(Path.Combine(directory, "test.db"));
+                var games = new[] { new GameMetadata { Name = "ReviewGame" } };
+                var owner = new Window();
+                var dialog = new Window();
+                var folder = new FavoritesWindow(store, games, "zh-CN");
+                var search = new TextSearchWindow(games, directory, "zh-CN", "ReviewGame", "CHS", "EN", store);
+                bool Enabled(Window w) => w.IsVisible && IsWindowEnabled(new WindowInteropHelper(w).Handle);
+                try
+                {
+                    foreach (var w in new Window[] { owner, dialog, folder, search })
+                    {
+                        w.ShowActivated = false;
+                        w.ShowInTaskbar = false;
+                        w.WindowStartupLocation = WindowStartupLocation.Manual;
+                        w.Left = w.Top = -10000;
+                    }
+                    owner.Show();
+                    folder.Owner = search.Owner = owner;
+                    folder.Query.Text = "retained";
+                    search.Show();
+                    folder.Show();
+                    bool toolsEnabled = false, ownerDisabled = false;
+                    dialog.Loaded += (sender, args) =>
+                    {
+                        try
+                        {
+                            toolsEnabled = Enabled(folder) && Enabled(search);
+                            ownerDisabled = !Enabled(owner);
+                        }
+                        finally { dialog.Close(); }
+                    };
+                    SettingsWindow.ShowSettingsDialog(dialog);
+                    Assert.IsTrue(toolsEnabled);
+                    Assert.IsTrue(ownerDisabled);
+                    Assert.IsTrue(Enabled(owner) && Enabled(folder) && Enabled(search));
+                    Assert.AreEqual("retained", folder.Query.Text);
+                }
+                finally
+                {
+                    folder.Close();
+                    search.Close();
+                    owner.Close();
+                    Directory.Delete(directory, true);
+                }
+            });
+        }
+
         [TestMethod]
         [DataRow(false)]
         [DataRow(true)]
@@ -70,6 +130,88 @@ namespace GI_Test
                 Assert.IsTrue(window.SearchButton.IsEnabled);
                 Assert.IsTrue(window.InputTextBox.IsEnabled);
             });
+        }
+
+        [TestMethod]
+        [Timeout(30000)]
+        public void FavoriteSearchResultUpdatesOpenFolderAndSupportsFiltering()
+        {
+            GetDispatcher().Invoke(() =>
+            {
+                string directory = Path.Combine(Path.GetTempPath(), "GI-Favorites-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(Path.Combine(directory, "SilverPalace"));
+                var games = new[] { new GameMetadata { Name = "SilverPalace" } };
+                var store = new GI_Subtitles.Core.Favorites.FavoriteStore(Path.Combine(directory, "test.db"));
+                TextSearchWindow search = null;
+                FavoritesWindow folder = null;
+                try
+                {
+                    File.WriteAllText(Path.Combine(directory, "SilverPalace", "TextMapCHS.json"),
+                        "{\"1667057002\":\"这次由你来重启好吗？\"}");
+                    File.WriteAllText(Path.Combine(directory, "SilverPalace", "TextMapEN.json"),
+                        "{\"1667057002\":\"Could you restart it this time?\"}");
+                    search = new TextSearchWindow(games, directory, "zh-CN", "SilverPalace", "CHS", "EN", store);
+                    folder = new FavoritesWindow(store, games, "zh-CN");
+                    search.InputTextBox.Text = "这次由你来重启好吗？";
+                    WaitForRequests(search.SearchAsync());
+                    Assert.AreEqual(1, search.Results.Count);
+                    var result = search.Results[0];
+                    Assert.IsTrue(result.IsMatch);
+                    var save = typeof(TextSearchWindow).GetMethod("SaveResult_Click", BindingFlags.Instance | BindingFlags.NonPublic);
+                    for (int i = 0; i < 2; i++)
+                        save.Invoke(search, new object[] { new Button { DataContext = result }, new RoutedEventArgs() });
+                    Assert.AreEqual(1, folder.Cards.Items.Count);
+                    folder.Query.Text = "other";
+                    Assert.AreEqual(0, folder.Cards.Items.Count);
+                    folder.Query.Text = "RESTART";
+                    Assert.AreEqual(1, folder.Cards.Items.Count);
+                    folder.Query.Clear();
+                    store.Add(new GI_Subtitles.Core.Favorites.Dialogue("Genshin", "EN", "CHS", "Hello", "你好"));
+                    Assert.AreEqual(2, folder.Cards.Items.Count);
+                    folder.Games.SelectedItem = "Genshin";
+                    Assert.AreEqual(1, folder.Cards.Items.Count);
+                    folder.Languages.SelectedItem = "CHS → EN";
+                    Assert.AreEqual(0, folder.Cards.Items.Count);
+                    folder.Games.SelectedIndex = 0;
+                    Assert.AreEqual(1, folder.Cards.Items.Count);
+                    folder.ShowActivated = false;
+                    folder.ShowInTaskbar = false;
+                    folder.WindowStartupLocation = WindowStartupLocation.Manual;
+                    folder.Left = folder.Top = -10000;
+                    folder.Show();
+                    folder.UpdateLayout();
+                    var buttons = new List<Button>(FindButtons(folder.Cards.ItemContainerGenerator.ContainerFromIndex(0)));
+                    Assert.AreEqual(2, buttons.Count);
+                    string copied = null;
+                    folder.CopyText = value => copied = value;
+                    buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.AreEqual("这次由你来重启好吗？" + Environment.NewLine + "Could you restart it this time?", copied);
+                    folder.ConfirmRemoval = () => false;
+                    buttons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.AreEqual(2, store.Read().Count);
+                    folder.ConfirmRemoval = () => true;
+                    buttons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.AreEqual(1, store.Read().Count);
+                    Assert.AreEqual("Genshin", store.Read()[0].Text.Game);
+
+                }
+                finally
+                {
+                    folder?.Close();
+                    search?.Close();
+                    Directory.Delete(directory, true);
+                }
+            });
+        }
+
+        private static IEnumerable<Button> FindButtons(DependencyObject parent)
+        {
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+                if (child is Button button) yield return button;
+                foreach (var nested in FindButtons(child)) yield return nested;
+            }
         }
 
         private static void RunScenario(

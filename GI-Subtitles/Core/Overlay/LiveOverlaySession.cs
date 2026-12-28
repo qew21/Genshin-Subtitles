@@ -35,7 +35,9 @@ namespace GI_Subtitles.Core.Overlay
         private readonly List<string> _headers = new List<string>();
         private readonly List<string> _contents = new List<string>();
         private readonly List<int> _recognitionOrders = new List<int>();
+        // A transient OCR miss changes the log result but leaves the previous subtitle on screen.
         private readonly List<PairRecognitionResult> _lastResults = new List<PairRecognitionResult>();
+        private readonly List<PairRecognitionResult> _displayedResults = new List<PairRecognitionResult>();
         private readonly List<DateTime?> _pairLastAppliedAt = new List<DateTime?>();
         private readonly List<int> _pairGenerations = new List<int>();
         private readonly List<int> _ocrQueue = new List<int>();
@@ -56,10 +58,14 @@ namespace GI_Subtitles.Core.Overlay
         private DateTime? _darkScreenLastAppliedAt;
         private bool _darkScreenActive;
         private bool _dialogueOptionsActive;
+        private bool _dialoguePointerQueued;
         private PairRecognitionResult _lastDarkScreenResult;
         private PairRecognitionResult _lastDialogueOptionsResult;
         private string _echoContent = string.Empty;
         private int _echoRecognitionOrder;
+        private string _dialogueHoverContent = string.Empty;
+        private string _dialogueHoverOriginal;
+        private int _dialogueHoverOrder;
         private DateTime _lastOcrTime = DateTime.MinValue;
         private int? _busyPairIndex;
         private int _recognitionSequence;
@@ -72,7 +78,10 @@ namespace GI_Subtitles.Core.Overlay
         private OverlayRect _addDisplay = OverlayRect.Invalid;
         private VoicePlayRequest _pendingVoicePlay;
         private string _appliedGame;
-        private readonly LRUCache<string, string> _matchCache = new LRUCache<string, string>(100);
+        // Different lines can have the same translation. Keep the source, voice
+        // key and translated text together so a cache hit cannot swap the key.
+        private readonly LRUCache<string, (string Header, string Content, string Key, string Original)> _matchCache =
+            new LRUCache<string, (string, string, string, string)>(100);
 
         public LiveOverlaySession(IOcrIntervalStore store)
             : this(store, null, null, null, null)
@@ -213,7 +222,7 @@ namespace GI_Subtitles.Core.Overlay
 
         public bool AllowsDialogueOptionScan
         {
-            get { return IsAppliedGenshin && _dialogueOptionScanOn; }
+            get { return _dialogueOptionScanOn; }
         }
 
         public bool AllowsGenshinLocalVoice
@@ -231,16 +240,18 @@ namespace GI_Subtitles.Core.Overlay
             get
             {
                 OverlayRect display = ResolveEchoDisplay();
+                bool confirmed = !string.IsNullOrEmpty(_echoContent);
+                string content = confirmed ? _echoContent : _dialogueHoverContent;
                 bool visible = RecognitionRunning
                     && SubtitlesVisible
                     && display.IsValid
-                    && !string.IsNullOrEmpty(_echoContent);
+                    && !string.IsNullOrEmpty(content);
                 return new ExtraPathBody(
                     display,
                     string.Empty,
-                    _echoContent,
+                    content,
                     visible,
-                    _echoRecognitionOrder,
+                    confirmed ? _echoRecognitionOrder : _dialogueHoverOrder,
                     followsVoicePrimary: !_dialogueOptionDisplay.IsValid);
             }
         }
@@ -502,6 +513,7 @@ namespace GI_Subtitles.Core.Overlay
             EnsurePairSlot(pairIndex);
             OverlayRect nextCapture = capture ?? OverlayRect.Invalid;
             _pairs[pairIndex] = new RegionPair(_pairs[pairIndex].Id, nextCapture, _pairs[pairIndex].Display);
+            if (!HasValidCapture) CancelDialogueButton();
             RegionAdjustTrace.CaptureSet(OverlayAdjustTarget.Pair, _pairs[pairIndex].Id, nextCapture);
             PersistPairs();
             if (ArmedPairId == _pairs[pairIndex].Id)
@@ -641,6 +653,7 @@ namespace GI_Subtitles.Core.Overlay
             bool wasPrimary = VoicePrimaryId == id;
             bool wasArmed = ArmedPairId == id;
             RemovePairAt(index);
+            if (!HasValidCapture) CancelDialogueButton();
             if (wasPrimary)
             {
                 VoicePrimaryId = _pairs.Count == 0 ? 0 : _pairs[0].Id;
@@ -684,7 +697,7 @@ namespace GI_Subtitles.Core.Overlay
                 OverlayAdjustTarget.DarkScreenDisplay,
                 0,
                 _darkScreenDisplay);
-            PersistExtraPathDisplays();
+            _pairStore?.WriteDarkScreenDisplay(_darkScreenDisplay);
             RefreshArmedExtraPath(OverlayAdjustTarget.DarkScreenDisplay, _darkScreenDisplay);
         }
 
@@ -700,7 +713,7 @@ namespace GI_Subtitles.Core.Overlay
                 OverlayAdjustTarget.DialogueOptionDisplay,
                 0,
                 _dialogueOptionDisplay);
-            PersistExtraPathDisplays();
+            _pairStore?.WriteDialogueOptionDisplay(_dialogueOptionDisplay);
             RefreshArmedExtraPath(OverlayAdjustTarget.DialogueOptionDisplay, _dialogueOptionDisplay);
         }
 
@@ -723,7 +736,7 @@ namespace GI_Subtitles.Core.Overlay
                 RemoveQueuedSlot(DarkScreenOcrSlot);
             }
 
-            PersistExtraPathScans();
+            _pairStore?.WriteDarkScreenScan(enabled);
         }
 
         public void SetDialogueOptionScan(bool enabled)
@@ -736,11 +749,11 @@ namespace GI_Subtitles.Core.Overlay
                     CancelRegionAdjust();
                 }
 
-                ClearDialogueOptionsRecognition();
-                RemoveQueuedSlot(DialogueOptionsOcrSlot);
+                CancelDialogueButton();
+                ClearEcho();
             }
 
-            PersistExtraPathScans();
+            _pairStore?.WriteDialogueOptionScan(enabled);
         }
 
         public void ApplyGame(string game)
@@ -752,9 +765,10 @@ namespace GI_Subtitles.Core.Overlay
             }
 
             PersistPairs();
-            PersistExtraPathDisplays();
-            PersistExtraPathScans();
+            // Extra paths are saved by their own setters. Switching games
+            // must never count as an explicit dialogue opt-in.
             _appliedGame = normalized;
+            SetDialogueLanguages(null, null, null);
             if (_pairStore != null)
             {
                 _pairStore.SwitchGame(normalized);
@@ -765,25 +779,16 @@ namespace GI_Subtitles.Core.Overlay
             _matchCache.Clear();
         }
 
-        public bool TryGetCachedMatch(string ocrText, out string cachedRes)
+        internal bool TryGetCachedMatch(string ocrText,
+            out (string Header, string Content, string Key, string Original) match)
         {
-            return _matchCache.TryGetValue(ocrText, out cachedRes);
+            return _matchCache.TryGetValue(ocrText, out match);
         }
 
-        public string GetCachedMatchKey(string cachedRes)
+        internal void RememberMatch(string ocrText, string header, string content, string key, string original)
         {
-            return _matchCache[cachedRes];
-        }
-
-        public void RememberMatch(string ocrText, string res, string key)
-        {
-            if (string.IsNullOrEmpty(ocrText) || _matchCache.ContainsKey(ocrText))
-            {
-                return;
-            }
-
-            _matchCache[ocrText] = res ?? string.Empty;
-            _matchCache[res ?? string.Empty] = key;
+            if (!string.IsNullOrEmpty(ocrText))
+                _matchCache.AddOrUpdate(ocrText, (header, content, key, original));
         }
 
         public bool TryGetVoicePrimaryCapture(out int pairIndex, out OverlayRect capture)
@@ -814,6 +819,7 @@ namespace GI_Subtitles.Core.Overlay
             }
 
             _pairs[pairIndex] = new RegionPair(_pairs[pairIndex].Id, OverlayRect.Invalid, _pairs[pairIndex].Display);
+            if (!HasValidCapture) CancelDialogueButton();
             PersistPairs();
         }
 
@@ -1066,10 +1072,10 @@ namespace GI_Subtitles.Core.Overlay
                 ocrText,
                 original,
                 matchMiss,
-                IsRepeatResult(busy, miss, matchMiss, header, content, ocrText));
+                IsRepeatResult(busy, miss, matchMiss, header, content, ocrText, original));
             if (busy == DarkScreenOcrSlot)
             {
-                ApplyDarkScreenResult(miss, matchMiss, header, content, ocrText);
+                ApplyDarkScreenResult(miss, matchMiss, header, content, ocrText, original);
                 return;
             }
 
@@ -1082,7 +1088,8 @@ namespace GI_Subtitles.Core.Overlay
                         matchMiss,
                         header,
                         content,
-                        ocrText);
+                        ocrText,
+                        original);
                 }
 
                 ReleaseBusySlot();
@@ -1121,12 +1128,11 @@ namespace GI_Subtitles.Core.Overlay
                     isRepeat: false);
             }
 
-            PairRecognitionResult result = PairRecognitionResult.From(miss, matchMiss, header, content, ocrText);
-            bool folded = !force && result.SameAs(_lastResults[pairIndex]);
+            PairRecognitionResult result = PairRecognitionResult.From(miss, matchMiss, header, content, ocrText, original);
+            bool folded = !force && result.SameAs(_displayedResults[pairIndex]);
             if (!(miss && force))
             {
-                // A forced miss keeps the current subtitle and writes no recognition row,
-                // so the pair's last result stays the one the display still shows.
+                // A forced detection miss writes no recognition row.
                 _lastResults[pairIndex] = result;
             }
 
@@ -1135,6 +1141,7 @@ namespace GI_Subtitles.Core.Overlay
                 // A match miss has no subtitle to apply: a partial line mid-typewriter
                 // cannot match yet, so the display keeps what it shows until the region
                 // goes empty-stable or a new match lands.
+                _displayedResults[pairIndex] = result;
                 _headers[pairIndex] = header ?? string.Empty;
                 _contents[pairIndex] = content ?? string.Empty;
                 _recognitionSequence++;
@@ -1159,18 +1166,19 @@ namespace GI_Subtitles.Core.Overlay
             bool matchMiss,
             string header,
             string content,
-            string ocrText)
+            string ocrText,
+            string original)
         {
             if (pairIndex == DarkScreenOcrSlot)
             {
                 return PairRecognitionResult
-                    .From(miss, matchMiss, header, content, ocrText)
+                    .From(miss, matchMiss, header, content, ocrText, original)
                     .SameAs(_lastDarkScreenResult);
             }
 
             if (pairIndex == DialogueOptionsOcrSlot)
             {
-                return DialogueOptionsRecognitionResult(miss, matchMiss, header, content, ocrText)
+                return DialogueOptionsRecognitionResult(miss, matchMiss, header, content, ocrText, original)
                     .SameAs(_lastDialogueOptionsResult);
             }
 
@@ -1180,28 +1188,28 @@ namespace GI_Subtitles.Core.Overlay
             }
 
             return PairRecognitionResult
-                .From(miss, matchMiss, header, content, ocrText)
+                .From(miss, matchMiss, header, content, ocrText, original)
                 .SameAs(_lastResults[pairIndex]);
         }
 
-        // Dialogue-options OCR often concludes the option-list text with no pack match
-        // (ocrText only). MatchedText identity is header+content, so key those runs by OCR text.
+        // Without a pack match only the OCR text can identify the option.
         private static PairRecognitionResult DialogueOptionsRecognitionResult(
             bool miss,
             bool matchMiss,
             string header,
             string content,
-            string ocrText)
+            string ocrText,
+            string original)
         {
             if (!miss
                 && !matchMiss
                 && string.IsNullOrEmpty(header)
                 && string.IsNullOrEmpty(content))
             {
-                return PairRecognitionResult.From(false, true, null, null, ocrText);
+                return PairRecognitionResult.From(false, true, null, null, ocrText, null);
             }
 
-            return PairRecognitionResult.From(miss, matchMiss, header, content, ocrText);
+            return PairRecognitionResult.From(miss, matchMiss, header, content, ocrText, original);
         }
 
         public int EngineOcrIntervalMs
@@ -1246,6 +1254,7 @@ namespace GI_Subtitles.Core.Overlay
             {
                 _nextPairId = 1;
                 VoicePrimaryId = 0;
+                LoadExtraPathDisplays();
                 return;
             }
 
@@ -1365,28 +1374,6 @@ namespace GI_Subtitles.Core.Overlay
             _dialogueOptionDisplay = dialogueOption ?? OverlayRect.Invalid;
             _darkScreenScanOn = _pairStore.ReadDarkScreenScan();
             _dialogueOptionScanOn = _pairStore.ReadDialogueOptionScan();
-        }
-
-        private void PersistExtraPathDisplays()
-        {
-            if (_pairStore == null)
-            {
-                return;
-            }
-
-            _pairStore.WriteDarkScreenDisplay(_darkScreenDisplay);
-            _pairStore.WriteDialogueOptionDisplay(_dialogueOptionDisplay);
-        }
-
-        private void PersistExtraPathScans()
-        {
-            if (_pairStore == null)
-            {
-                return;
-            }
-
-            _pairStore.WriteDarkScreenScan(_darkScreenScanOn);
-            _pairStore.WriteDialogueOptionScan(_dialogueOptionScanOn);
         }
 
         private OverlayRect ResolveDarkScreenDisplay()
@@ -1646,6 +1633,7 @@ namespace GI_Subtitles.Core.Overlay
                 _contents.RemoveAt(index);
                 _recognitionOrders.RemoveAt(index);
                 _lastResults.RemoveAt(index);
+                _displayedResults.RemoveAt(index);
                 _pairLastAppliedAt.RemoveAt(index);
                 _pairGenerations.RemoveAt(index);
             }
@@ -1685,7 +1673,7 @@ namespace GI_Subtitles.Core.Overlay
                 _headers[pairIndex],
                 _contents[pairIndex],
                 VoicePlaybackToken);
-            RememberVoiceLogRow();
+            RememberVoiceLogRow(_pendingVoicePlay);
         }
 
         private void SyncPairRuntime()
@@ -1696,6 +1684,7 @@ namespace GI_Subtitles.Core.Overlay
                 _contents.Add(string.Empty);
                 _recognitionOrders.Add(0);
                 _lastResults.Add(null);
+                _displayedResults.Add(null);
                 _pairLastAppliedAt.Add(null);
                 _pairGenerations.Add(0);
             }
@@ -1707,6 +1696,7 @@ namespace GI_Subtitles.Core.Overlay
                 _contents.RemoveRange(_pairs.Count, extra);
                 _recognitionOrders.RemoveRange(_pairs.Count, extra);
                 _lastResults.RemoveRange(_pairs.Count, extra);
+                _displayedResults.RemoveRange(_pairs.Count, extra);
                 _pairLastAppliedAt.RemoveRange(_pairs.Count, extra);
                 _pairGenerations.RemoveRange(_pairs.Count, extra);
             }
@@ -1719,15 +1709,14 @@ namespace GI_Subtitles.Core.Overlay
                 return;
             }
 
-            if (extra.DialogueChoiceSelected && IsAppliedGenshin)
+            if (extra.DialogueChoiceSelected && AllowsDialogueOptionScan)
             {
                 ShowDialogueChoiceEcho(extra.DialogueChoiceContent);
             }
 
-            if (extra.DialogueOptionsClosed && IsAppliedGenshin)
+            if (extra.DialogueOptionsClosed)
             {
-                ClearDialogueOptionsRecognition();
-                RemoveQueuedSlot(DialogueOptionsOcrSlot);
+                CancelDialogueButton();
             }
 
             if (!HasValidCapture)
@@ -1754,38 +1743,81 @@ namespace GI_Subtitles.Core.Overlay
                 }
             }
 
-            if (extra.DialogueOptionsNeedOcr && IsAppliedGenshin)
+            if (extra.DialogueOptionsNeedOcr && AllowsDialogueOptionScan)
             {
                 _dialogueOptionsActive = true;
                 insertAt = EnqueueOcrAt(insertAt, DialogueOptionsOcrSlot);
             }
         }
 
-        private void ShowDialogueChoiceEcho(string content)
+        private bool CanProcessDialogueButton => RecognitionRunning && AllowsDialogueOptionScan && HasValidCapture;
+
+        internal void QueueDialogueButtonOcr()
+        {
+            if (!CanProcessDialogueButton) return;
+            ApplyExtraPathSample(ExtraPathSample.DialogueOptionsReady());
+            _dialoguePointerQueued = _ocrQueue.Contains(DialogueOptionsOcrSlot);
+            TryStartNextOcr();
+        }
+
+        // The caller consumes a voice request only if this confirmation created it.
+        internal bool ConfirmDialogueButton(string content, bool requestVoice, string original = null)
+        {
+            return CanProcessDialogueButton && !string.IsNullOrWhiteSpace(content) &&
+                ShowDialogueChoiceEcho(content, requestVoice, queueAfterCurrent: true, original: original);
+        }
+
+        internal void CancelDialogueButton()
         {
             ClearDialogueOptionsRecognition();
             RemoveQueuedSlot(DialogueOptionsOcrSlot);
-            string trimmed = content ?? string.Empty;
-            string echo = string.Empty;
-            if (!string.IsNullOrEmpty(trimmed))
-            {
-                echo = trimmed.StartsWith(DialogueChoiceEchoPrefix, StringComparison.Ordinal)
-                    ? trimmed
-                    : DialogueChoiceEchoPrefix + trimmed;
-                WriteDialogueChoiceRow(echo);
-            }
+        }
 
-            if (!HasValidCapture || !ResolveEchoDisplay().IsValid || string.IsNullOrEmpty(trimmed))
+        // Hover never queues speech or logs a selection. A confirmed choice keeps its full display time.
+        public bool SetDialogueHoverPreview(string content) => SetDialogueHoverPreview(content, null);
+
+        internal bool SetDialogueHoverPreview(string content, string original)
+        {
+            string preview = !string.IsNullOrWhiteSpace(content) && CanProcessDialogueButton &&
+                SubtitlesVisible && ResolveEchoDisplay().IsValid ? FormatDialogueChoice(content) : string.Empty;
+            // A cached row skips OCR. Refresh the favorite only on a target change, even
+            // when two different source texts share a translation and need no redraw.
+            if (preview.Length == 0 || _echoContent.Length != 0) original = null;
+            if (original != _dialogueHoverOriginal || preview != _dialogueHoverContent)
+            {
+                _dialogueHoverOriginal = original;
+                if (original != null) CaptureDialogue(original, content, updateLatest: true);
+            }
+            if (preview == _dialogueHoverContent) return false;
+            _dialogueHoverContent = preview;
+            _dialogueHoverOrder = preview.Length == 0 ? 0 : ++_recognitionSequence;
+            return true;
+        }
+
+        private static string FormatDialogueChoice(string content)
+        {
+            string trimmed = content?.Trim() ?? string.Empty;
+            return trimmed.Length == 0 || trimmed.StartsWith(DialogueChoiceEchoPrefix, StringComparison.Ordinal)
+                ? trimmed : DialogueChoiceEchoPrefix + trimmed;
+        }
+
+        private bool ShowDialogueChoiceEcho(string content, bool requestVoice = true, bool queueAfterCurrent = false,
+            string original = null)
+        {
+            CancelDialogueButton();
+            string echo = FormatDialogueChoice(content);
+            if (echo.Length > 0) WriteDialogueChoiceRow(echo, original, content);
+            if (!HasValidCapture || !ResolveEchoDisplay().IsValid || echo.Length == 0)
             {
                 ClearEcho();
-                return;
+                return false;
             }
 
             _echoContent = echo;
             _recognitionSequence++;
             _echoRecognitionOrder = _recognitionSequence;
             _echoExpiresAt = _utcNow().AddMilliseconds(DialogueChoiceEchoDurationMs);
-            EmitExtraPathVoice(string.Empty, _echoContent);
+            return requestVoice && EmitExtraPathVoice(string.Empty, _echoContent, queueAfterCurrent);
         }
 
         private void ApplyDarkScreenResult(
@@ -1793,14 +1825,16 @@ namespace GI_Subtitles.Core.Overlay
             bool matchMiss,
             string header,
             string content,
-            string ocrText)
+            string ocrText,
+            string original)
         {
             PairRecognitionResult result = PairRecognitionResult.From(
                 miss,
                 matchMiss,
                 header,
                 content,
-                ocrText);
+                ocrText,
+                original);
             // Dark-screen still re-applies same matched text (voice may replay after the
             // previous line ends); only a different recognition result is "newly applied"
             // for the idle clock, matching region-pair result fold.
@@ -1874,6 +1908,7 @@ namespace GI_Subtitles.Core.Overlay
             _headers[pairIndex] = string.Empty;
             _contents[pairIndex] = string.Empty;
             _lastResults[pairIndex] = null;
+            _displayedResults[pairIndex] = null;
             if (pairIndex < _pairLastAppliedAt.Count)
             {
                 _pairLastAppliedAt[pairIndex] = null;
@@ -1921,8 +1956,10 @@ namespace GI_Subtitles.Core.Overlay
 
         private void ClearDialogueOptionsRecognition()
         {
+            SetDialogueHoverPreview(null);
             _dialogueOptionsGeneration++;
             _dialogueOptionsActive = false;
+            _dialoguePointerQueued = false;
             _lastDialogueOptionsResult = null;
         }
 
@@ -1941,17 +1978,20 @@ namespace GI_Subtitles.Core.Overlay
             }
         }
 
-        private void EmitExtraPathVoice(string header, string content)
+        private bool EmitExtraPathVoice(string header, string content, bool queueAfterCurrent = false)
         {
-            if (VoicePlaybackActive || string.IsNullOrEmpty(content))
+            // The audio player can queue a confirmed click behind already playing
+            // speech. Do not consume or replace a request that hasn't reached it yet.
+            if ((VoicePlaybackActive && !queueAfterCurrent) || _pendingVoicePlay != null || string.IsNullOrEmpty(content))
             {
-                return;
+                return false;
             }
 
             VoicePlaybackToken++;
             VoicePlaybackActive = true;
             _pendingVoicePlay = new VoicePlayRequest(0, header, content, VoicePlaybackToken, extraPath: true);
-            RememberVoiceLogRow();
+            RememberVoiceLogRow(_pendingVoicePlay);
+            return true;
         }
 
         private void ReleaseBusySlot()
@@ -1993,7 +2033,10 @@ namespace GI_Subtitles.Core.Overlay
 
         private int EnqueueOcrAt(int insertAt, int slot)
         {
-            if (_busyPairIndex == slot)
+            // A cancelled hover still owns the worker until completion. Keep a newer
+            // button queued so a fast click on another row isn't lost during that wait.
+            if (_busyPairIndex == slot &&
+                (slot != DialogueOptionsOcrSlot || _busyOcrGeneration == _dialogueOptionsGeneration))
             {
                 return insertAt;
             }
@@ -2050,7 +2093,11 @@ namespace GI_Subtitles.Core.Overlay
                 return;
             }
 
-            if (!TryBeginOcr())
+            // Explicit button interactions already have their own dwell and
+            // retry timers. Do not make a click wait for another subtitle beat.
+            if (_dialoguePointerQueued && _ocrQueue[0] == DialogueOptionsOcrSlot)
+                _dialoguePointerQueued = false;
+            else if (!TryBeginOcr())
             {
                 return;
             }
@@ -2241,11 +2288,15 @@ namespace GI_Subtitles.Core.Overlay
         {
             private readonly PairResultKind _kind;
             private readonly string _identity;
+            private readonly string _header;
+            private readonly string _original;
 
-            private PairRecognitionResult(PairResultKind kind, string identity)
+            private PairRecognitionResult(PairResultKind kind, string identity, string header = null, string original = null)
             {
                 _kind = kind;
                 _identity = identity ?? string.Empty;
+                _header = header ?? string.Empty;
+                _original = original ?? string.Empty;
             }
 
             public static PairRecognitionResult From(
@@ -2253,7 +2304,8 @@ namespace GI_Subtitles.Core.Overlay
                 bool matchMiss,
                 string header,
                 string content,
-                string ocrText)
+                string ocrText,
+                string original)
             {
                 if (miss)
                 {
@@ -2265,9 +2317,9 @@ namespace GI_Subtitles.Core.Overlay
                     return new PairRecognitionResult(PairResultKind.UnmatchedText, ocrText);
                 }
 
-                return new PairRecognitionResult(
-                    PairResultKind.MatchedText,
-                    (header ?? string.Empty) + "\n" + (content ?? string.Empty));
+                // Matched source text is stable across OCR noise and distinguishes
+                // two lines (or speakers) translated to the same short phrase.
+                return new PairRecognitionResult(PairResultKind.MatchedText, content, header, original);
             }
 
             public bool SameAs(PairRecognitionResult other)
@@ -2278,6 +2330,8 @@ namespace GI_Subtitles.Core.Overlay
                 }
 
                 return _kind == other._kind
+                    && _header == other._header
+                    && _original == other._original
                     && string.Equals(_identity, other._identity, StringComparison.Ordinal);
             }
         }

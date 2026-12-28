@@ -154,17 +154,30 @@
     <Compile Include="TestOptimizedMatcherCache.cs" />
     <Compile Include="TestOptimizedMatcherMultilineFallback.cs" />
     <Compile Include="TestBilingualTextSearchMatcher.cs" />
+    <Compile Include="TestFavorites.cs" />
     <Compile Include="TestTextSearchLookupCache.cs" />
     <Compile Include="TestTextSearchWindowCancellation.cs" />
+    <Compile Include="TestExitCoordinator.cs" />
     <Compile Include="TestUpdateChecker.cs" />
     <Compile Include="TestContent.cs" />
+    <Compile Include="TestSubtitleSampling.cs" />
     <Compile Include="TestVideo.cs" />
+    <Compile Include="TestCaptureRegressions.cs" />
     <Compile Include="TestMemoryResourceOwnership.cs" />
     <Compile Include="TestOCR.cs" />
     <Compile Include="TestDarkScreenSubtitleDetector.cs" />
+    <Compile Include="TestDialogueHoverPreview.cs" />
+    <Compile Include="TestDialogueButtonLocator.cs" />
+    <Compile Include="TestDialogueChoiceArea.cs" />
+    <Compile Include="TestDialogueGroupLayout.cs" />
+    <Compile Include="TestPlainChoiceLocator.cs" />
+    <Compile Include="TestDialogueChoicePatterns.cs" />
+    <Compile Include="TestDialogueChoiceTracker.cs" />
+    <Compile Include="TestDialoguePointerInput.cs" />
     <Compile Include="TestLiveOverlaySessionOcrInterval.cs" />
     <Compile Include="TestLiveOverlaySessionHint.cs" />
     <Compile Include="TestHintScreenSelection.cs" />
+    <Compile Include="TestOverlayGeometry.cs" />
     <Compile Include="TestLiveOverlaySessionActivityLog.cs" />
     <Compile Include="TestLiveOverlaySessionResultFold.cs" />
     <Compile Include="TestLiveOverlaySessionSubtitleIdleTimeout.cs" />
@@ -215,6 +228,10 @@
     </Content>
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Screenshot\Screenshot.csproj">
+      <Project>{38B15FC5-1EA1-45E6-A219-9D5DFE95AFF0}</Project>
+      <Name>Screenshot</Name>
+    </ProjectReference>
     <ProjectReference Include="..\GI-Subtitles\GI-Subtitles.csproj">
       <Project>{8352D7DA-8B24-49AB-A76A-E96CB707F6CE}</Project>
       <Name>GI-Subtitles</Name>

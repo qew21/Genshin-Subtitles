@@ -39,6 +39,52 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void ZenlessChoicesRequireOptIn_ThenPersistAndRemainIsolatedAcrossGameSwitches()
+        {
+            var settings = new MemoryConfigMap();
+            var store = CreateGenshinStore(settings);
+            var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), store);
+            session.StartRecognition();
+            session.ApplyGame("Zenless");
+            session.SetCapture(0, new OverlayRect(10, 20, 80, 20));
+            session.SetDisplay(0, new OverlayRect(10, 50, 80, 20));
+            session.SetVoicePrimary(session.Pairs[0].Id);
+            Assert.IsFalse(session.AllowsDialogueOptionScan);
+            session.Beat(ExtraPathSample.DialogueOptionsReady().WithDialogueChoice("未开启"));
+            Assert.IsNull(session.BusyOcrSlot);
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+
+            session.SetDialogueOptionScan(true);
+            session.SetDialogueOptionDisplay(new OverlayRect(80, 140, 120, 30));
+            Assert.IsTrue(session.AllowsDialogueOptionScan);
+            Assert.IsFalse(session.AllowsGenshinLocalVoice);
+            session.QueueDialogueButtonOcr();
+            Assert.AreEqual(LiveOverlaySession.DialogueOptionsOcrSlot, session.BusyOcrSlot);
+            session.CompleteOcr(false, ocrText: "选择");
+            Assert.IsTrue(session.SetDialogueHoverPreview("译文"));
+            Assert.IsTrue(session.DialogueChoiceEcho.Visible);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+            Assert.IsTrue(session.ConfirmDialogueButton("译文", true));
+            Assert.IsTrue(session.TakeVoicePlayRequest().ExtraPath);
+            session.ApplyGame("Genshin");
+            Assert.IsFalse(session.DialogueChoiceEcho.Visible);
+            Assert.IsTrue(session.AllowsDialogueOptionScan);
+            Assert.AreEqual(200, session.DialogueOptionDisplay.X);
+            session.ApplyGame("StarRail");
+            Assert.IsFalse(session.AllowsDialogueOptionScan);
+            session.ApplyGame("Zenless");
+            Assert.IsTrue(session.AllowsDialogueOptionScan);
+            Assert.AreEqual(80, session.DialogueOptionDisplay.X);
+            Assert.IsTrue(session.TryToggleDialogueOptionDisplayAdjust());
+            session.SetDialogueOptionScan(false);
+            Assert.AreEqual(OverlayAdjustTarget.None, session.ArmedTarget);
+            Assert.IsFalse(session.AllowsDialogueOptionScan);
+            Assert.IsFalse(new ConfigRegionPairStore(settings, "Zenless").ReadDialogueOptionScan());
+            Assert.IsTrue(new ConfigRegionPairStore(settings, "Genshin").ReadDialogueOptionScan());
+        }
+
+        [TestMethod]
         public void ApplyBackToGenshin_RestoresRegionPairsVoicePrimaryAndExtraPaths()
         {
             DateTime now = new DateTime(2026, 9, 7, 13, 0, 0, DateTimeKind.Utc);
@@ -96,11 +142,11 @@ namespace GI_Test
         public void ApplyThatChangesGame_ClearsOcrTranslationMatchCache()
         {
             var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), CreateGenshinStore());
-            session.RememberMatch("ocr-line", "genshin-translation", "voice-key");
+            session.RememberMatch("ocr-line", "", "genshin-translation", "voice-key", "original");
 
-            Assert.IsTrue(session.TryGetCachedMatch("ocr-line", out string cached));
-            Assert.AreEqual("genshin-translation", cached);
-            Assert.AreEqual("voice-key", session.GetCachedMatchKey(cached));
+            Assert.IsTrue(session.TryGetCachedMatch("ocr-line", out var cached));
+            Assert.AreEqual("genshin-translation", cached.Content);
+            Assert.AreEqual("voice-key", cached.Key);
 
             session.ApplyGame("StarRail");
 
@@ -108,11 +154,67 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void IdenticalTranslationsRetainTheirOwnSourceAndVoiceUntilLanguageChanges()
+        {
+            var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), CreateGenshinStore());
+            session.SetDialogueLanguages("EN", "CHS", "");
+            session.RememberMatch("Right", "甲", "好", "Right.", "A\nRight.");
+            session.RememberMatch("Okay", "甲", "好", "Okay.", "A\nOkay.");
+            Assert.IsTrue(session.TryGetCachedMatch("Right", out var cached));
+            Assert.AreEqual("Right.", cached.Key);
+            Assert.AreEqual("A\nRight.", cached.Original);
+            Assert.IsFalse(session.TryGetCachedMatch("好", out _));
+            session.SetDialogueLanguages("EN", "JP", "");
+            Assert.IsFalse(session.TryGetCachedMatch("Right", out _));
+        }
+
+        [TestMethod]
+        public void PackUpdateDropsOldDisplayAndInFlightWorkWithoutChangingLayoutOrStoppingRecognition()
+        {
+            DateTime now = new DateTime(2026, 9, 7, 14, 0, 0, DateTimeKind.Utc);
+            var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), CreateGenshinStore(), () => now);
+            session.StartRecognition();
+            session.SetDialogueLanguages("CHS", "EN", "");
+            session.Beat(ExtraPathSample.DarkScreenCandidate(new OverlayRect(40, 80, 400, 60), true),
+                PairFrameSample.ChangedAndStable());
+            session.CompleteOcr(false, "Cutscene");
+            now = now.AddMilliseconds(400);
+            session.Tick();
+            session.CompleteOcr(false, "Hello", original: "你好");
+            session.RememberMatch("你好", "", "Hello", "你好", "你好");
+            Assert.AreEqual("Cutscene", session.DarkScreenBody.Content);
+            Assert.AreEqual("Hello", session.PairBodies[0].Content);
+            Assert.IsNotNull(session.LatestDialogue);
+
+            now = now.AddMilliseconds(400);
+            session.Beat(PairFrameSample.ChangedAndStable());
+            Assert.AreEqual(0, session.BusyOcrSlot);
+            session.InvalidateLanguagePack();
+            Assert.IsTrue(session.RecognitionRunning);
+            Assert.AreEqual(10, session.Pairs[0].Capture.X);
+            Assert.IsFalse(session.DarkScreenBody.Visible);
+            Assert.IsFalse(session.PairBodies[0].Visible);
+            Assert.IsFalse(session.TryGetCachedMatch("你好", out _));
+            Assert.IsNull(session.LatestDialogue);
+            Assert.IsNull(session.TakeVoicePlayRequest());
+
+            session.SetDialogueLanguages("CHS", "JP", "");
+            session.CompleteOcr(false, "Late result", original: "你好");
+            Assert.IsNull(session.BusyOcrSlot);
+            Assert.IsFalse(session.PairBodies[0].Visible);
+            Assert.IsNull(session.LatestDialogue);
+            session.Beat(PairFrameSample.ChangedAndStable());
+            session.CompleteOcr(false, "こんにちは", original: "你好");
+            Assert.AreEqual("こんにちは", session.PairBodies[0].Content);
+            Assert.AreEqual("JP", session.LatestDialogue.Target);
+        }
+
+        [TestMethod]
         public void ApplyThatDoesNotChangeGame_LeavesOverlayLayoutAndSubtitles()
         {
             DateTime now = new DateTime(2026, 9, 7, 14, 0, 0, DateTimeKind.Utc);
             var session = new LiveOverlaySession(new MemoryOcrIntervalStore(), CreateGenshinStore(), () => now);
-            session.RememberMatch("ocr-line", "genshin-translation", "voice-key");
+            session.RememberMatch("ocr-line", "", "genshin-translation", "voice-key", "original");
             session.Beat(PairFrameSample.ChangedAndStable());
             session.CompleteOcr(miss: false, content: "keep-me", header: "speaker");
 
@@ -122,9 +224,9 @@ namespace GI_Test
             Assert.AreEqual(10, session.Pairs[0].Capture.X);
             Assert.AreEqual("keep-me", session.PairBodies[0].Content);
             Assert.AreEqual("speaker", session.PairBodies[0].Header);
-            Assert.IsTrue(session.TryGetCachedMatch("ocr-line", out string cached));
-            Assert.AreEqual("genshin-translation", cached);
-            Assert.AreEqual("voice-key", session.GetCachedMatchKey(cached));
+            Assert.IsTrue(session.TryGetCachedMatch("ocr-line", out var cached));
+            Assert.AreEqual("genshin-translation", cached.Content);
+            Assert.AreEqual("voice-key", cached.Key);
         }
 
         [TestMethod]
