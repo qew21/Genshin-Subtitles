@@ -2095,10 +2095,11 @@ namespace GI_Subtitles.Views
                         // Apply, but the validated pair must stay fixed until publish.
                         OutputApplyHost.IsEnabled = false;
                         var applied = _appliedMatch;
-                        await Task.Run(() =>
+                        bool published = await ExitCoordinator.Current.PublishAsync(() =>
                         {
                             lock (TextSearchLookup.LoadLock) batch.Install(applied);
                         });
+                        if (!published) return;
                         installed = true;
                         reload = _appliedMatch.Uses(batch);
                         if (reload) InvalidateMatchData();
@@ -2119,6 +2120,7 @@ namespace GI_Subtitles.Views
                     _overlaySession.NoteLanguagePackDownloadFinished(label, installed);
                 }
 
+                if (await ExitCoordinator.Current.WillCloseAsync()) return;
                 Status.Content = string.Format((string)FindResource("ActivityLog_Result_LanguagePackDone"), label);
                 if (reload) await CheckDataAsync(true);
                 if (batch.Config == _currentGameConfig && selection == (InputLanguage, OutputLanguage, OutputLanguage2))
@@ -2636,11 +2638,18 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void RestartButton_Click(object sender, RoutedEventArgs e)
+        private async void RestartButton_Click(object sender, RoutedEventArgs e)
         {
-            string executablePath = Assembly.GetEntryAssembly().Location;
-            Process.Start(executablePath, "Restart");
-            Environment.Exit(0);
+            try
+            {
+                await ExitCoordinator.Current.RequestAsync(() =>
+                    Process.Start(Assembly.GetEntryAssembly().Location, "Restart"));
+            }
+            catch (Exception ex)
+            {
+                Logger.Log.Error(ex);
+                System.Windows.MessageBox.Show(this, ex.Message);
+            }
         }
 
         public static PaddleOCREngine LoadEngine(

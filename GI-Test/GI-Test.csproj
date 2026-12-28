@@ -157,6 +157,7 @@
     <Compile Include="TestFavorites.cs" />
     <Compile Include="TestTextSearchLookupCache.cs" />
     <Compile Include="TestTextSearchWindowCancellation.cs" />
+    <Compile Include="TestExitCoordinator.cs" />
     <Compile Include="TestUpdateChecker.cs" />
     <Compile Include="TestContent.cs" />
     <Compile Include="TestSubtitleSampling.cs" />

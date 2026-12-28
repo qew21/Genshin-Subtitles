@@ -22,6 +22,14 @@ namespace GI_Subtitles
     {
         private static Mutex _mutex = null;
 
+        protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+        {
+            base.OnSessionEnding(e);
+            // Windows requires a synchronous answer. Another application can
+            // still cancel logoff, so do not permanently request exit here.
+            if (Core.UI.ExitCoordinator.Current.IsPublishing) e.Cancel = true;
+        }
+
         protected override void OnStartup(StartupEventArgs e)
         {
             string appDir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
@@ -38,12 +46,17 @@ namespace GI_Subtitles
 
             _mutex = new Mutex(true, appName, out createdNew);
 
+            // Never terminate a writer or a migration already in progress.
+            // A deliberate restart can overlap the old process's shutdown.
             if (!createdNew)
             {
-                Process current = Process.GetCurrentProcess();
-                foreach (var process in Process.GetProcessesByName(current.ProcessName).Where(p => p.Id != current.Id))
+                bool acquired;
+                try { acquired = _mutex.WaitOne(e.Args.Contains("Restart") ? 30000 : 0); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired)
                 {
-                    process.Kill();
+                    Shutdown();
+                    return;
                 }
             }
 

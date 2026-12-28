@@ -5846,10 +5846,17 @@ namespace GI_Subtitles.Views
         }
 
 
-        private void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+        private async void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
             if (_recognitionClosing)
             {
+                return;
+            }
+
+            if (!ExitCoordinator.Current.TryCloseWindow())
+            {
+                e.Cancel = true;
+                await ExitCoordinator.Current.RequestAsync();
                 return;
             }
 
@@ -7931,8 +7938,8 @@ namespace GI_Subtitles.Views
                 notify.ShowUpdateStatus(
                     "Tray_UpdateInstalling", "Version {0} verified; preparing installation",
                     manifest.Version);
-                StartUpdateInstallerCoordinator(msi);
-                System.Windows.Application.Current.Shutdown();
+                if (!await ExitCoordinator.Current.RequestAsync(() => StartUpdateInstallerCoordinator(msi)))
+                    notify.RestoreAvailableUpdate();
             }
             catch (Exception ex)
             {
