@@ -25,6 +25,14 @@ namespace GI_Subtitles
     {
         private static Mutex _mutex = null;
 
+        protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+        {
+            base.OnSessionEnding(e);
+            // Windows requires a synchronous answer. Another application can
+            // still cancel logoff, so do not permanently request exit here.
+            if (Core.UI.ExitCoordinator.Current.IsPublishing) e.Cancel = true;
+        }
+
         protected override void OnStartup(StartupEventArgs e)
         {
             string appDir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);

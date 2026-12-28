@@ -393,7 +393,7 @@ namespace GI_Test
             }, "EN", "EN");
         }
 
-        private static void WithPackBatch(string game, Action<SettingsWindow.LanguagePackBatch> check, params string[] languages)
+        internal static void WithPackBatch(string game, Action<SettingsWindow.LanguagePackBatch> check, params string[] languages)
         {
             string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
             string folder = Path.Combine(root, game);

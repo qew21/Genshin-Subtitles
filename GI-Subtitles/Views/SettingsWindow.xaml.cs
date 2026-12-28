@@ -2067,10 +2067,11 @@ namespace GI_Subtitles.Views
                         // Apply, but the validated pair must stay fixed until publish.
                         OutputApplyHost.IsEnabled = false;
                         var applied = _appliedMatch;
-                        await Task.Run(() =>
+                        bool published = await ExitCoordinator.Current.PublishAsync(() =>
                         {
                             lock (TextSearchLookup.LoadLock) batch.Install(applied);
                         });
+                        if (!published) return;
                         installed = true;
                         reload = _appliedMatch.Uses(batch);
                         if (reload) InvalidateMatchData();
@@ -2091,6 +2092,7 @@ namespace GI_Subtitles.Views
                     _overlaySession.NoteLanguagePackDownloadFinished(label, installed);
                 }
 
+                if (await ExitCoordinator.Current.WillCloseAsync()) return;
                 Status.Content = string.Format((string)FindResource("ActivityLog_Result_LanguagePackDone"), label);
                 if (reload) await CheckDataAsync(true);
                 if (batch.Config == _currentGameConfig && selection == (InputLanguage, OutputLanguage, OutputLanguage2))
@@ -2622,13 +2624,13 @@ namespace GI_Subtitles.Views
             }
         }
 
-        private void RestartButton_Click(object sender, RoutedEventArgs e)
+        private async void RestartButton_Click(object sender, RoutedEventArgs e)
         {
             if (!ReadyForRestart()) return;
             try
             {
-                Process.Start(Assembly.GetEntryAssembly().Location, "Restart");
-                System.Windows.Application.Current.Shutdown();
+                await ExitCoordinator.Current.RequestAsync(() =>
+                    Process.Start(Assembly.GetEntryAssembly().Location, "Restart"));
             }
             catch (Exception ex)
             {
@@ -2713,6 +2715,7 @@ namespace GI_Subtitles.Views
 
         private bool ReadyForRestart()
         {
+            if (ExitCoordinator.Current.ExitRequested) return false;
             if (!DownloadButton.IsEnabled || _dataLoadLock.CurrentCount == 0 || TextSearchLookup.IsLoading)
             {
                 System.Windows.MessageBox.Show(this, (string)FindResource("Storage_Busy"));
@@ -2721,22 +2724,23 @@ namespace GI_Subtitles.Views
             return true;
         }
 
-        private void GameStorage_Click(object sender, RoutedEventArgs e)
+        private async void GameStorage_Click(object sender, RoutedEventArgs e)
         {
             if (!ReadyForRestart()) return;
             var games = GameCatalog.Directories(_supportedGames, _appliedMatch.Game);
             var dialog = new GameStorageWindow(GameDataStorage.Current, games) { Owner = this };
             if (dialog.ShowDialog() != true) return;
-            try
+            // The next start owns the recorded migration even if automatic
+            // restart fails. Do not resume work against the previous location.
+            await ExitCoordinator.Current.RequestAsync(() =>
             {
-                Process.Start(Assembly.GetEntryAssembly().Location, "Restart");
-            }
-            catch (Exception ex)
-            {
-                Logger.Log.Error(ex);
-                System.Windows.MessageBox.Show(this, string.Format((string)FindResource("Storage_RestartFailed"), ex.Message));
-            }
-            System.Windows.Application.Current.Shutdown();
+                try { Process.Start(Assembly.GetEntryAssembly().Location, "Restart"); }
+                catch (Exception ex)
+                {
+                    Logger.Log.Error(ex);
+                    System.Windows.MessageBox.Show(this, string.Format((string)FindResource("Storage_RestartFailed"), ex.Message));
+                }
+            });
         }
 
         public static PaddleOCREngine LoadEngine(

@@ -103,11 +103,11 @@ namespace GI_Subtitles.Core.UI
             }
 
             // Let WinForms finish processing the menu click before disposing the tray icon.
-            app.Dispatcher.BeginInvoke(new Action(() =>
+            app.Dispatcher.BeginInvoke(new Action(async () =>
             {
                 if (!app.Dispatcher.HasShutdownStarted && !app.Dispatcher.HasShutdownFinished)
                 {
-                    app.Shutdown();
+                    await ExitCoordinator.Current.RequestAsync();
                 }
             }));
         }

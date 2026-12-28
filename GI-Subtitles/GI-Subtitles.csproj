@@ -147,6 +147,7 @@
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </ApplicationDefinition>
+    <Compile Include="Core\UI\ExitCoordinator.cs" />
     <Compile Include="Core\UI\UiLanguageResources.cs" />
     <Compile Include="Core\Screen\FrameCaptureBatch.cs" />
     <Compile Include="Core\Overlay\PipelineDiagnostics.cs" />

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using GI_Subtitles.Services.Translation;
 using GI_Subtitles.Views;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -8,6 +9,80 @@ namespace GI_Test
     [TestClass]
     public class TestOptimizedMatcherMultilineFallback
     {
+        [TestMethod]
+        [DataRow("EN", "Yes", "No")]
+        [DataRow("EN", "Exit", "No")]
+        [DataRow("EN", "Start", "No")]
+        [DataRow("EN", "Continue", "Contlnue")]
+        [DataRow("CHS", "不好", "好")]
+        [DataRow("CHS", "我不接受这个条件", "我接受这个条件。")]
+        [DataRow("CHS", "不要把文件交给他", "要把文件交给他")]
+        [DataRow("EN", "Take -1", "Take 1")]
+        [DataRow("EN", "Take 1.5", "Take 15")]
+        [DataRow("CHS", "选项", "好")]
+        [DataRow("CHS", "同意这件事", "同意那件事")]
+        [DataRow("JP", "はい", "いいえ")]
+        [DataRow("CHT", "現在離開", "現在離開嗎")]
+        [DataRow("EN", "Talk to the guard", "Talk to the guards")]
+        [DataRow("CHS", "请交给我第2份文件", "请交给我第3份文件")]
+        [DataRow("EN", "Take the next train to platform 12", "Take the next train to platform 1")]
+        [DataRow("CHS", "……", "！？")]
+        public void UnmatchedChoiceCannotSupplyTranslationOrVoiceKey(string language, string ocr, string source)
+        {
+            var matcher = new OptimizedMatcher(new Dictionary<string, string> { { source, "other" } }, language);
+            Assert.AreEqual("", matcher.FindChoiceMatch(ocr, out string key));
+            Assert.AreEqual("", key);
+        }
+
+        [TestMethod]
+        [DataRow("EN", " Ｙｅｓ！", "Yes")]
+        [DataRow("JP", "は い。", "はい")]
+        [DataRow("CHS", "好", "好！")]
+        [DataRow("CHT", "我還沒有\n買好車票", "我還沒有買好車票。")]
+        [DataRow("CHS", "我门一起去车站吧", "我们一起去车站吧")]
+        [DataRow("EN", "Go to platform ２", "Go to platform 2.")]
+        [DataRow("EN", "Fallow the captain", "Follow the captain.")]
+        [DataRow("EN", "Ｆａｌｌｏｗ ｔｈｅ ｃａｐｔａｉｎ", "Follow the captain.")]
+        [DataRow("CHS", "……", "……")]
+        public void WholeChoicePreservesOriginalVoiceKeyAndBothTranslations(string language, string ocr, string source)
+        {
+            const string translations = "first\nsecond";
+            var matcher = new OptimizedMatcher(new Dictionary<string, string> { { source, translations } }, language);
+            Assert.AreEqual(translations, matcher.FindChoiceMatch(ocr, out string key));
+            Assert.AreEqual(source, key);
+        }
+
+        [TestMethod]
+        public void ExactChoiceWinsButTiedAlternativesAreSilentIncludingAfterCacheLoad()
+        {
+            var matcher = new OptimizedMatcher(new Dictionary<string, string>
+            {
+                { "走吧！", "Go" }, { "走吧？", "Shall we go?" },
+                { "我想选左边的那份", "Left" }, { "我想选右边的那份", "Right" }
+            }, "CHS");
+            void Check(OptimizedMatcher current)
+            {
+                Assert.AreEqual("Go", current.FindChoiceMatch("走吧！", out string key));
+                Assert.AreEqual("Go", current.FindChoiceMatch("走 吧!", out key));
+                Assert.AreEqual("走吧！", key);
+                Assert.AreEqual("", current.FindChoiceMatch("走吧", out key));
+                Assert.AreEqual("", key);
+                Assert.AreEqual("", current.FindChoiceMatch("我想选这边的那份", out key));
+                Assert.AreEqual("", key);
+                Assert.AreEqual("Left", current.FindChoiceMatch("我想选左边的那份。", out key));
+                Assert.AreEqual("我想选左边的那份", key);
+            }
+            Check(matcher);
+            string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+            try
+            {
+                OptimizedMatcherCache.Save(path, "choices", matcher);
+                Assert.IsTrue(OptimizedMatcherCache.TryLoad(path, "choices", out var cached));
+                Check(cached);
+            }
+            finally { File.Delete(path); }
+        }
+
         [TestMethod]
         [DataRow("The traln is about to depart from the station")]
         [DataRow("Station attendant\nThe traln is about to\ndepart from the station")]

@@ -222,6 +222,83 @@ namespace GI_Subtitles.Services.Translation
             return true;
         }
 
+        private static string ChoiceText(string normalized, bool keepPunctuation = false)
+        {
+            var text = new StringBuilder(normalized.Length);
+            for (int i = 0; i < normalized.Length; i++)
+            {
+                char c = normalized[i];
+                if (char.IsWhiteSpace(c)) continue;
+                // Do not collapse signed values, percentages or decimals into
+                // a different answer when dropping sentence punctuation.
+                if (!keepPunctuation && char.IsPunctuation(c) && c != '-' && c != '%' &&
+                    (i + 1 == normalized.Length || !char.IsDigit(normalized[i + 1]))) continue;
+                text.Append(char.ToUpperInvariant(c));
+            }
+            return text.ToString();
+        }
+
+        // A button is a complete choice. The progressive subtitle matcher may
+        // accept a prefix or even substitute a different short answer.
+        internal string FindChoiceMatch(string input, out string key)
+        {
+            key = string.Empty;
+            if (string.IsNullOrWhiteSpace(input)) return string.Empty;
+            if (ContentDict.TryGetValue(input, out string exact))
+            {
+                if (string.IsNullOrWhiteSpace(exact)) return string.Empty;
+                key = input;
+                return exact;
+            }
+
+            string normalized = input.Normalize(NormalizationForm.FormKC);
+            string text = ChoiceText(normalized);
+            if (text.Length == 0) return string.Empty;
+            string full = ChoiceText(normalized, true);
+            int shortLimit = isEng ? 8 : 5;
+            int budget = text.Length <= shortLimit ? 0 : Math.Min(3, Math.Max(1, text.Length / 10));
+            int bestId = -1, bestDistance = int.MaxValue;
+            bool ambiguous = false;
+
+            void Consider(int id)
+            {
+                if (id == bestId) return;
+                var entry = _entries[id];
+                string source = entry.OriginalKey.Normalize(NormalizationForm.FormKC);
+                if (source.Length < text.Length) return;
+                string candidate = ChoiceText(source);
+                if (candidate.Length != text.Length) return;
+                int distance = 0;
+                // Only tolerate isolated substitutions in longer answers.
+                // Insertions or deletions can flip the meaning of a choice.
+                for (int i = 0; i < text.Length; i++)
+                {
+                    if (text[i] == candidate[i]) continue;
+                    if (++distance > budget || distance > bestDistance ||
+                        !char.IsLetter(text[i]) || !char.IsLetter(candidate[i])) return;
+                }
+                if (distance == 0 && ChoiceText(source, true) == full) distance = -1;
+                if (distance < bestDistance)
+                {
+                    bestId = id;
+                    bestDistance = distance;
+                    ambiguous = false;
+                }
+                else if (distance == bestDistance) ambiguous = true;
+            }
+
+            // The prefix bucket covers punctuation, spacing and very short
+            // choices. Use the existing postings for errors in the first word.
+            foreach (int id in _subtitlePrefixes[SubtitleBucket(normalized)]) Consider(id);
+            if (bestDistance > 0 && budget > 0)
+                foreach (int id in FindDialogueCandidates(NormalizeInput(normalized, isEng))) Consider(id);
+
+            if (bestId < 0 || ambiguous || string.IsNullOrWhiteSpace(_entries[bestId].Value))
+                return string.Empty;
+            key = _entries[bestId].OriginalKey;
+            return _entries[bestId].Value;
+        }
+
         public string FindClosestMatch(string input, out string Key)
         {
             string normInput = NormalizeInput(input, isEng);
