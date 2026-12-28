@@ -23,6 +23,10 @@
     <sys:String x:Key="TraditionalChineseUnavailable" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} 当前数据源没有繁体中文文本包，请选择其他识别或输出语言。</sys:String>
 
     <sys:String x:Key="Local_File_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">本地文件信息</sys:String>
+    <sys:String x:Key="Pack_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}　修改于 {1:g}</sys:String>
+    <sys:String x:Key="Pack_NotFound" xmlns:sys="clr-namespace:System;assembly=mscorlib">未找到文件 {0}</sys:String>
+    <sys:String x:Key="Pack_NoOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">未选择输出语言</sys:String>
+    <sys:String x:Key="Pack_NoSecondOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">未选择第二输出语言</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">仓库信息</sys:String>
     <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">仓库最后修改：</sys:String>
     <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">下载慢？可从</sys:String>
@@ -153,6 +157,31 @@
 <sys:String x:Key="ActivityLog_RepeatBadge" xmlns:sys="clr-namespace:System;assembly=mscorlib">重复</sys:String>
 <sys:String x:Key="Btn_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">打开活动日志</sys:String>
 <sys:String x:Key="Tray_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">活动日志</sys:String>
+    <sys:String x:Key="Storage_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">游戏数据存储</sys:String>
+    <sys:String x:Key="Storage_AllGames" xmlns:sys="clr-namespace:System;assembly=mscorlib">全部游戏</sys:String>
+    <sys:String x:Key="Storage_CFree" xmlns:sys="clr-namespace:System;assembly=mscorlib">C 盘可用</sys:String>
+    <sys:String x:Key="Storage_Breakdown" xmlns:sys="clr-namespace:System;assembly=mscorlib">各游戏占用明细</sys:String>
+    <sys:String x:Key="Storage_Refresh" xmlns:sys="clr-namespace:System;assembly=mscorlib">刷新</sys:String>
+    <sys:String x:Key="Storage_Move" xmlns:sys="clr-namespace:System;assembly=mscorlib">迁移游戏数据</sys:String>
+    <sys:String x:Key="Storage_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">现有和新增游戏的语言包、匹配索引和本地配音统一存放在这里。设置、快捷键和日志留在原位置。</sys:String>
+    <sys:String x:Key="Storage_Current" xmlns:sys="clr-namespace:System;assembly=mscorlib">当前存储位置</sys:String>
+    <sys:String x:Key="Storage_Open" xmlns:sys="clr-namespace:System;assembly=mscorlib">打开目录</sys:String>
+    <sys:String x:Key="Storage_Usage" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} 个游戏目录，共 {1}</sys:String>
+    <sys:String x:Key="Storage_Free" xmlns:sys="clr-namespace:System;assembly=mscorlib">磁盘可用空间 {0}</sys:String>
+    <sys:String x:Key="Storage_Choose" xmlns:sys="clr-namespace:System;assembly=mscorlib">更改存储位置</sys:String>
+    <sys:String x:Key="Storage_RestoreDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">恢复默认位置</sys:String>
+    <sys:String x:Key="Storage_PickFolder" xmlns:sys="clr-namespace:System;assembly=mscorlib">请选择本地 NTFS 磁盘上的文件夹。程序将创建 GI-Subtitles 子目录，也可以直接选择已有的空 GI-Subtitles 目录。</sys:String>
+    <sys:String x:Key="Storage_SameLocation" xmlns:sys="clr-namespace:System;assembly=mscorlib">当前正在使用这个目录。</sys:String>
+    <sys:String x:Key="Storage_Target" xmlns:sys="clr-namespace:System;assembly=mscorlib">迁移到</sys:String>
+    <sys:String x:Key="Storage_ConfirmHint" xmlns:sys="clr-namespace:System;assembly=mscorlib">确认后，字幕程序将暂停识别并自动重启。迁移期间请保持磁盘连接，不要修改游戏数据文件。</sys:String>
+    <sys:String x:Key="Storage_Confirm" xmlns:sys="clr-namespace:System;assembly=mscorlib">重启并迁移</sys:String>
+    <sys:String x:Key="Storage_Cancel" xmlns:sys="clr-namespace:System;assembly=mscorlib">取消</sys:String>
+    <sys:String x:Key="Storage_Back" xmlns:sys="clr-namespace:System;assembly=mscorlib">返回</sys:String>
+    <sys:String x:Key="Storage_RetryScan" xmlns:sys="clr-namespace:System;assembly=mscorlib">重新检查</sys:String>
+    <sys:String x:Key="Storage_Checking" xmlns:sys="clr-namespace:System;assembly=mscorlib">正在检查游戏数据和磁盘空间…</sys:String>
+    <sys:String x:Key="Storage_UnavailableFolder" xmlns:sys="clr-namespace:System;assembly=mscorlib">无法访问目录 {0}，请检查磁盘连接和目录权限。</sys:String>
+    <sys:String x:Key="Storage_Migrating" xmlns:sys="clr-namespace:System;assembly=mscorlib">正在迁移游戏数据</sys:String>
+    <sys:String x:Key="Storage_Wait" xmlns:sys="clr-namespace:System;assembly=mscorlib">文件校验和迁移完成后，字幕程序将自动继续启动。</sys:String>
     <sys:String x:Key="Config_Pad_Label" xmlns:sys="clr-namespace:System;assembly=mscorlib">字幕偏移 (Pad)</sys:String>
     <sys:String x:Key="Config_Pad_Hint" xmlns:sys="clr-namespace:System;assembly=mscorlib">字幕显示在识别区域下方的像素数</sys:String>
     <sys:String x:Key="Config_Pad_Horizontal" xmlns:sys="clr-namespace:System;assembly=mscorlib">水平偏移：</sys:String>
@@ -373,6 +402,16 @@ If we leave before sunrise, we should reach the old observatory by nightfall. Bu
     <sys:String x:Key="Config_CaptureDwm" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM 游戏窗口（默认）</sys:String>
     <sys:String x:Key="Config_CaptureLegacy" xmlns:sys="clr-namespace:System;assembly=mscorlib">屏幕截图（旧方式）</sys:String>
     <sys:String x:Key="Config_CaptureHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM 直接采集游戏窗口，不显示采集边框。兼容性有问题时可切换旧方式；旧方式会采到遮挡游戏的其他窗口。切换后立即生效。</sys:String>
+    <sys:String x:Key="Storage_Reconnect" xmlns:sys="clr-namespace:System;assembly=mscorlib">无法访问游戏数据。{0}&#x0a;&#x0a;连接原磁盘后点“是”重试。盘符或路径已更改时，点“否”重新定位原数据目录。点“取消”退出。</sys:String>
+    <sys:String x:Key="Storage_ReconnectCopy" xmlns:sys="clr-namespace:System;assembly=mscorlib">暂时无法访问迁移目录。{0}&#x0a;&#x0a;连接原磁盘后点“是”重试。点“否”可以重新定位目录或撤销迁移。点“取消”退出并保留进度。</sys:String>
+    <sys:String x:Key="Storage_ReconnectFolder" xmlns:sys="clr-namespace:System;assembly=mscorlib">选择原来存放游戏数据的 GI-Subtitles 目录。</sys:String>
+    <sys:String x:Key="Storage_LocateOrUndo" xmlns:sys="clr-namespace:System;assembly=mscorlib">尚未切换数据目录。点“是”重新定位原磁盘上的目录。点“否”撤销迁移并使用原数据，{0} 下的临时副本会保留。点“取消”返回。</sys:String>
+    <sys:String x:Key="Storage_CancelMove" xmlns:sys="clr-namespace:System;assembly=mscorlib">复制未完成。{0}&#x0a;&#x0a;修复后点“是”继续。点“否”撤销迁移并使用原数据，{1} 下的临时副本会保留。点“取消”退出并保留进度。</sys:String>
+    <sys:String x:Key="Storage_Retry" xmlns:sys="clr-namespace:System;assembly=mscorlib">游戏数据尚未就绪。{0}&#x0a;&#x0a;请检查磁盘、可用空间、文件占用和权限，修复后点“确定”重试。点“取消”退出，保留迁移进度。</sys:String>
+    <sys:String x:Key="Storage_Busy" xmlns:sys="clr-namespace:System;assembly=mscorlib">正在下载或加载游戏数据，请在完成后再重启或更改存储位置。</sys:String>
+    <sys:String x:Key="Storage_Error" xmlns:sys="clr-namespace:System;assembly=mscorlib">游戏数据不可用，请检查目录和磁盘连接，必要时重启字幕程序。&#x0a;{0}</sys:String>
+    <sys:String x:Key="Storage_RestartFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">自动重启失败，请手动启动字幕程序以继续迁移。&#x0a;{0}</sys:String>
+    <sys:String x:Key="Storage_InvalidGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">游戏目录名“{1}”无效。请修正 {0} 中的 Game 后重新启动字幕程序。</sys:String>
     <sys:String x:Key="Hotkey_9007_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">收藏最近匹配的字幕</sys:String>
     <sys:String x:Key="Favorites_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">收藏夹</sys:String>
     <sys:String x:Key="Favorites_Add" xmlns:sys="clr-namespace:System;assembly=mscorlib">收藏这句</sys:String>

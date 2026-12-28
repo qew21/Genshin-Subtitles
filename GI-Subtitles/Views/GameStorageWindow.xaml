@@ -1,0 +1,100 @@
+<Window x:Class="GI_Subtitles.Views.GameStorageWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{DynamicResource Storage_Title}" Icon="../Resources/mask.ico"
+        Width="548" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="#F4F7FB" Foreground="#172033" FontFamily="Segoe UI"
+        FontSize="14" UseLayoutRounding="True">
+    <Window.Resources>
+        <Style TargetType="Border" x:Key="Card">
+            <Setter Property="Padding" Value="16"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#D8E0EA"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+        </Style>
+        <Style TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Margin" Value="6,6,0,0"/>
+            <Setter Property="Padding" Value="12,7"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#C5D0DE"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Frame" CornerRadius="6" BorderThickness="1"
+                                Padding="{TemplateBinding Padding}" BorderBrush="{TemplateBinding BorderBrush}"
+                                Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="#1677FF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Frame" Property="Opacity" Value="0.75"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Frame" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid Margin="18">
+            <StackPanel x:Name="SettingsPanel">
+                <TextBlock Text="{DynamicResource Storage_Description}" Foreground="#475467" Margin="0,0,0,14"/>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel LastChildFill="True">
+                            <Button DockPanel.Dock="Right" Margin="8,0,0,0" Padding="10,4"
+                                    Content="{DynamicResource Storage_Open}" Click="Open_Click"/>
+                            <TextBlock Text="{DynamicResource Storage_Current}" FontWeight="SemiBold"
+                                       VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <TextBlock x:Name="CurrentPath" FontSize="16" Margin="0,4,0,6"/>
+                        <TextBlock x:Name="Usage" Foreground="#475467"/>
+                        <TextBlock x:Name="CurrentFree" Foreground="#475467"/>
+                    </StackPanel>
+                </Border>
+                <StackPanel x:Name="Preview" Visibility="Collapsed">
+                    <Border Style="{StaticResource Card}" BorderBrush="#9BC3FF" Margin="0,10,0,0">
+                        <StackPanel>
+                            <TextBlock Text="{DynamicResource Storage_Target}" Foreground="#0958D9" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TargetPath" FontSize="16" Margin="0,6,0,6"/>
+                            <TextBlock x:Name="TargetFree" Foreground="#475467"/>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="{DynamicResource Storage_ConfirmHint}" Margin="0,12,0,0"/>
+                </StackPanel>
+                <TextBlock x:Name="Status" Margin="0,12,0,0" Visibility="Collapsed"/>
+                <WrapPanel HorizontalAlignment="Right" Margin="0,10,0,0">
+                    <Button x:Name="Retry" Content="{DynamicResource Storage_RetryScan}" Click="Inspect_Click" Visibility="Collapsed"/>
+                    <Button Content="{DynamicResource Storage_Back}" Click="Inspect_Click"
+                            Visibility="{Binding Visibility, ElementName=Preview}"/>
+                    <Button x:Name="Restore" Content="{DynamicResource Storage_RestoreDefault}" Click="Restore_Click"/>
+                    <Button x:Name="Choose" Content="{DynamicResource Storage_Choose}" Click="Choose_Click"
+                            Foreground="White" BorderBrush="#1677FF" Background="#1677FF"/>
+                    <Button x:Name="Confirm" Content="{DynamicResource Storage_Confirm}" Click="Confirm_Click"
+                            Visibility="Collapsed" Foreground="White" BorderBrush="#1677FF" Background="#1677FF"/>
+                    <Button Content="{DynamicResource Storage_Cancel}" IsCancel="True"/>
+                </WrapPanel>
+            </StackPanel>
+            <Border x:Name="MigrationPanel" Style="{StaticResource Card}" Visibility="Collapsed">
+                <StackPanel>
+                    <TextBlock Text="{DynamicResource Storage_Migrating}" FontSize="17" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="ProgressDetail" Margin="0,10,0,0" Text="{DynamicResource Storage_Checking}"/>
+                    <ProgressBar x:Name="Transfer" Margin="0,8,0,8" Height="10" IsIndeterminate="True"
+                                 Foreground="#1677FF" Background="#E6F4FF" BorderThickness="0"/>
+                    <TextBlock Text="{DynamicResource Storage_Wait}" Foreground="#475467"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </ScrollViewer>
+</Window>

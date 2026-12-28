@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using GI_Subtitles.Common;
 using GI_Subtitles.Core.Cache;
+using GI_Subtitles.Core.Storage;
 
 namespace GI_Subtitles.Services.Translation
 {
@@ -14,9 +15,19 @@ namespace GI_Subtitles.Services.Translation
         // Search, live matching and pack installation share the derived maps
         // on disk. All three acquire this gate on a worker thread.
         internal static readonly object LoadLock = new object();
+        internal static bool IsLoading
+        {
+            get
+            {
+                if (!System.Threading.Monitor.TryEnter(LoadLock)) return true;
+                System.Threading.Monitor.Exit(LoadLock);
+                return false;
+            }
+        }
         private static readonly LRUCache<string, CachedMatcher> Matchers =
             new LRUCache<string, CachedMatcher>(2);
         private readonly string _dataDirectory;
+        private readonly GameDataStorage _storage;
 
         public TextSearchLookup(string dataDirectory)
         {
@@ -26,13 +37,15 @@ namespace GI_Subtitles.Services.Translation
             }
 
             _dataDirectory = Path.GetFullPath(dataDirectory);
+            _storage = GameDataStorage.ForRoot(_dataDirectory);
         }
 
         public BilingualTextSearchMatcher LoadMatcher(string game, string sourceLanguage, string targetLanguage)
         {
-            SearchFiles files = GetFiles(game, sourceLanguage, targetLanguage);
             lock (LoadLock)
             {
+                SearchFiles files = GetFiles(game, sourceLanguage, targetLanguage);
+                using var guard = _storage.HoldForDownload(game);
                 lock (CacheLock)
                 {
                     if (TryGetCachedMatcher(files, out BilingualTextSearchMatcher existing)) return existing;
@@ -154,6 +167,7 @@ namespace GI_Subtitles.Services.Translation
                 throw new ArgumentException("Select a game and both languages before searching.");
             }
 
+            _storage.ValidateGame(game);
             string gameDirectory = Path.Combine(_dataDirectory, game);
             string inputFilePath = Path.Combine(gameDirectory, $"TextMap{sourceLanguage}.json");
             string outputFilePath = Path.Combine(gameDirectory, $"TextMap{targetLanguage}.json");

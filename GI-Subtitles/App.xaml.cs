@@ -10,6 +10,9 @@ using System.Windows;
 using System.Windows.Media;
 using System.Globalization;
 using GI_Subtitles.Core.Config;
+using GI_Subtitles.Core.Storage;
+using GI_Subtitles.Models;
+using GameStorageWindow = GI_Subtitles.Views.GameStorageWindow;
 using GI_Subtitles.Common;
 using static GI_Subtitles.Core.Config.Config;
 
@@ -62,6 +65,14 @@ namespace GI_Subtitles
 
             // Load UI language resources before MainWindow is created
             LoadUILanguageResources();
+            var previousMode = ShutdownMode;
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            if (!PrepareGameData())
+            {
+                Shutdown();
+                return;
+            }
+            ShutdownMode = previousMode;
             string configuredFont = Config.Get("Font", "Arial");
             string resolvedFont = ResolveSubtitleFontName(configuredFont);
             if (!string.Equals(configuredFont, resolvedFont, StringComparison.Ordinal))
@@ -101,6 +112,83 @@ namespace GI_Subtitles
             ApplySubtitleColor(subtitleColor);
 
             base.OnStartup(e);
+        }
+
+        private bool PrepareGameData()
+        {
+            var storage = GameDataStorage.Current;
+            string title = (string)FindResource("Storage_Title");
+            string selected = Config.Get<string>("Game");
+            try { StoragePaths.CheckNames(new[] { selected }); }
+            catch (InvalidDataException ex)
+            {
+                Logger.Log.Error(ex);
+                MessageBox.Show(string.Format((string)FindResource("Storage_InvalidGame"),
+                    Path.Combine(storage.DefaultLocation, "Config.json"), selected),
+                    title, MessageBoxButton.OK, MessageBoxImage.Error);
+                return false;
+            }
+            string reconnect = null;
+            bool cancel = false;
+            while (true)
+            {
+                try
+                {
+                    if (cancel) storage.CancelBeforeSwitch();
+                    if (reconnect != null) storage.Reconnect(reconnect);
+                    if (storage.HasPending) GameStorageWindow.RunMigration(storage);
+                    if (!storage.IsDefault)
+                    {
+                        var games = GameCatalog.Load(storage.DefaultLocation);
+                        if (storage.PrepareNewGames(GameCatalog.Directories(games, selected)))
+                            GameStorageWindow.RunMigration(storage);
+                    }
+                    storage.EnsureGame(selected);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    cancel = false;
+                    reconnect = null;
+                    Logger.Log.Error(ex);
+                    // A damaged or inaccessible journal must also be recoverable
+                    // through retry, without falling back to the default drive.
+                    bool canReconnect = false;
+                    string cancelPath = null;
+                    try
+                    {
+                        canReconnect = storage.CanReconnect;
+                        if (storage.CanCancel) cancelPath = storage.PendingLocation;
+                    }
+                    catch (Exception readError) { Logger.Log.Error(readError); }
+
+                    string key = canReconnect && cancelPath != null ? "Storage_ReconnectCopy" :
+                        canReconnect ? "Storage_Reconnect" :
+                        cancelPath != null ? "Storage_CancelMove" : "Storage_Retry";
+                    bool offerAction = canReconnect || cancelPath != null;
+                    string message = string.Format((string)FindResource(key), ex.Message, cancelPath);
+                    var result = MessageBox.Show(message, title,
+                        offerAction ? MessageBoxButton.YesNoCancel : MessageBoxButton.OKCancel,
+                        MessageBoxImage.Warning, MessageBoxResult.Cancel);
+                    if (result == MessageBoxResult.Cancel) return false;
+                    if (result == MessageBoxResult.No)
+                    {
+                        if (!canReconnect) cancel = true;
+                        else
+                        {
+                            if (cancelPath != null)
+                            {
+                                var action = MessageBox.Show(string.Format((string)FindResource("Storage_LocateOrUndo"), cancelPath),
+                                    title, MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
+                                if (action == MessageBoxResult.Cancel) continue;
+                                cancel = action == MessageBoxResult.No;
+                            }
+                            if (!cancel)
+                                reconnect = GameStorageWindow.PickFolder(null, (string)FindResource("Storage_ReconnectFolder"));
+                        }
+                    }
+                }
+            }
         }
 
         public static void ApplySubtitleFont(string fontName)

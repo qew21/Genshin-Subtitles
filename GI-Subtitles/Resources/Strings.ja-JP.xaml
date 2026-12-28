@@ -18,6 +18,10 @@
     <sys:String x:Key="TraditionalChineseUnavailable" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} のデータソースには繁体字中国語のテキストパックがありません。別の入力言語または出力言語を選択してください。</sys:String>
 
     <sys:String x:Key="Local_File_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">ローカルファイル情報</sys:String>
+    <sys:String x:Key="Pack_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}　更新日時 {1:g}</sys:String>
+    <sys:String x:Key="Pack_NotFound" xmlns:sys="clr-namespace:System;assembly=mscorlib">ファイルが見つかりません　{0}</sys:String>
+    <sys:String x:Key="Pack_NoOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">出力言語が未選択です</sys:String>
+    <sys:String x:Key="Pack_NoSecondOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">第2出力言語が未選択です</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">リポジトリ情報</sys:String>
     <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">最終更新：</sys:String>
     <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">ダウンロードが遅い場合は、</sys:String>
@@ -145,6 +149,31 @@
 <sys:String x:Key="ActivityLog_RepeatBadge" xmlns:sys="clr-namespace:System;assembly=mscorlib">重複</sys:String>
 <sys:String x:Key="Btn_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">活動ログを開く</sys:String>
 <sys:String x:Key="Tray_ActivityLog" xmlns:sys="clr-namespace:System;assembly=mscorlib">活動ログ</sys:String>
+    <sys:String x:Key="Storage_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータの保存先</sys:String>
+    <sys:String x:Key="Storage_AllGames" xmlns:sys="clr-namespace:System;assembly=mscorlib">全ゲーム</sys:String>
+    <sys:String x:Key="Storage_CFree" xmlns:sys="clr-namespace:System;assembly=mscorlib">C ドライブの空き</sys:String>
+    <sys:String x:Key="Storage_Breakdown" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲーム別の使用量</sys:String>
+    <sys:String x:Key="Storage_Refresh" xmlns:sys="clr-namespace:System;assembly=mscorlib">更新</sys:String>
+    <sys:String x:Key="Storage_Move" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータを移動</sys:String>
+    <sys:String x:Key="Storage_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">現在と今後追加するゲームの言語パック、検索インデックス、ローカル音声をまとめて保存します。設定、ショートカット、ログは元の場所に残ります。</sys:String>
+    <sys:String x:Key="Storage_Current" xmlns:sys="clr-namespace:System;assembly=mscorlib">現在の保存先</sys:String>
+    <sys:String x:Key="Storage_Open" xmlns:sys="clr-namespace:System;assembly=mscorlib">フォルダーを開く</sys:String>
+    <sys:String x:Key="Storage_Usage" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームフォルダー {0} 件　使用量 {1}</sys:String>
+    <sys:String x:Key="Storage_Free" xmlns:sys="clr-namespace:System;assembly=mscorlib">ドライブの空き容量 {0}</sys:String>
+    <sys:String x:Key="Storage_Choose" xmlns:sys="clr-namespace:System;assembly=mscorlib">保存先を変更</sys:String>
+    <sys:String x:Key="Storage_RestoreDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">既定の場所に戻す</sys:String>
+    <sys:String x:Key="Storage_PickFolder" xmlns:sys="clr-namespace:System;assembly=mscorlib">ローカルの NTFS ドライブでフォルダーを選んでください。その中に GI-Subtitles フォルダーを作成します。空の GI-Subtitles フォルダーを直接選ぶこともできます。</sys:String>
+    <sys:String x:Key="Storage_SameLocation" xmlns:sys="clr-namespace:System;assembly=mscorlib">現在の保存先と同じです。</sys:String>
+    <sys:String x:Key="Storage_Target" xmlns:sys="clr-namespace:System;assembly=mscorlib">移動先</sys:String>
+    <sys:String x:Key="Storage_ConfirmHint" xmlns:sys="clr-namespace:System;assembly=mscorlib">字幕アプリが認識を一時停止し、自動で再起動します。移動が終わるまでドライブを取り外したり、ゲームデータを編集したりしないでください。</sys:String>
+    <sys:String x:Key="Storage_Confirm" xmlns:sys="clr-namespace:System;assembly=mscorlib">再起動して移動</sys:String>
+    <sys:String x:Key="Storage_Cancel" xmlns:sys="clr-namespace:System;assembly=mscorlib">キャンセル</sys:String>
+    <sys:String x:Key="Storage_Back" xmlns:sys="clr-namespace:System;assembly=mscorlib">戻る</sys:String>
+    <sys:String x:Key="Storage_RetryScan" xmlns:sys="clr-namespace:System;assembly=mscorlib">再確認</sys:String>
+    <sys:String x:Key="Storage_Checking" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータと空き容量を確認しています…</sys:String>
+    <sys:String x:Key="Storage_UnavailableFolder" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} を開けません。ドライブの接続とフォルダーのアクセス権を確認してください。</sys:String>
+    <sys:String x:Key="Storage_Migrating" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータを移動しています</sys:String>
+    <sys:String x:Key="Storage_Wait" xmlns:sys="clr-namespace:System;assembly=mscorlib">ファイルの移動と照合が完了すると、字幕アプリの起動が自動的に再開します。</sys:String>
     <sys:String x:Key="Config_Pad_Label" xmlns:sys="clr-namespace:System;assembly=mscorlib">字幕のオフセット（Pad）</sys:String>
     <sys:String x:Key="Config_Pad_Hint" xmlns:sys="clr-namespace:System;assembly=mscorlib">認識領域の下に表示される字幕のピクセル数</sys:String>
     <sys:String x:Key="Config_Pad_Horizontal" xmlns:sys="clr-namespace:System;assembly=mscorlib">水平方向オフセット：</sys:String>
@@ -365,6 +394,16 @@ If we leave before sunrise, we should reach the old observatory by nightfall.</s
     <sys:String x:Key="Config_CaptureDwm" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM ゲームウィンドウ（既定）</sys:String>
     <sys:String x:Key="Config_CaptureLegacy" xmlns:sys="clr-namespace:System;assembly=mscorlib">画面キャプチャ（従来方式）</sys:String>
     <sys:String x:Key="Config_CaptureHelp" xmlns:sys="clr-namespace:System;assembly=mscorlib">DWM は枠を表示せずゲームウィンドウを取得します。互換性に問題がある場合は従来方式に切り替えてください。従来方式ではゲームに重なる他のウィンドウも映ります。変更はすぐに反映されます。</sys:String>
+    <sys:String x:Key="Storage_Reconnect" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータにアクセスできません。{0}&#x0a;&#x0a;ドライブを接続し「はい」で再試行します。パスが変わった場合は「いいえ」で元のフォルダーを指定します。「キャンセル」で終了します。</sys:String>
+    <sys:String x:Key="Storage_ReconnectCopy" xmlns:sys="clr-namespace:System;assembly=mscorlib">移動先または移動元にアクセスできません。{0}&#x0a;&#x0a;ドライブを接続し「はい」で再試行します。「いいえ」でフォルダーの再指定または移動の中止を選択できます。「キャンセル」で進捗を保ったまま終了します。</sys:String>
+    <sys:String x:Key="Storage_ReconnectFolder" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータが入った元の GI-Subtitles フォルダーを選択してください。</sys:String>
+    <sys:String x:Key="Storage_LocateOrUndo" xmlns:sys="clr-namespace:System;assembly=mscorlib">保存先はまだ切り替わっていません。「はい」で元のドライブのフォルダーを選択します。「いいえ」で移動を中止し、元のデータを使用します。{0} の一時コピーは残ります。「キャンセル」で戻ります。</sys:String>
+    <sys:String x:Key="Storage_CancelMove" xmlns:sys="clr-namespace:System;assembly=mscorlib">コピーが完了していません。{0}&#x0a;&#x0a;「はい」で再試行します。「いいえ」で移行を取り消し元のデータを使用します。{1} に一時コピーが残ります。「キャンセル」で終了し次回再開します。</sys:String>
+    <sys:String x:Key="Storage_Retry" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータを使用できません。{0}&#x0a;&#x0a;ドライブ、空き容量、ファイルの使用状況と権限を確認し「OK」で再試行してください。「キャンセル」で進捗を残して終了します。</sys:String>
+    <sys:String x:Key="Storage_Busy" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータのダウンロードまたは読み込みが完了してから再起動や保存先の変更を行ってください。</sys:String>
+    <sys:String x:Key="Storage_Error" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームデータを使用できません。フォルダーとドライブを確認し、必要に応じてアプリを再起動してください。&#x0a;{0}</sys:String>
+    <sys:String x:Key="Storage_RestartFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">自動再起動に失敗しました。アプリを再度起動して移行を続けてください。&#x0a;{0}</sys:String>
+    <sys:String x:Key="Storage_InvalidGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">ゲームフォルダー名「{1}」は無効です。{0} の Game を修正し、アプリを再起動してください。</sys:String>
     <sys:String x:Key="Hotkey_9007_Description" xmlns:sys="clr-namespace:System;assembly=mscorlib">直前に一致した字幕を保存</sys:String>
     <sys:String x:Key="Favorites_Title" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入り</sys:String>
     <sys:String x:Key="Favorites_Add" xmlns:sys="clr-namespace:System;assembly=mscorlib">お気に入りに追加</sys:String>

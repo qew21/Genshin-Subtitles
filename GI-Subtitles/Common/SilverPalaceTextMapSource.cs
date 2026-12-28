@@ -162,7 +162,8 @@ namespace GI_Subtitles.Common
             }
         }
 
-        public async Task DownloadAsync(HttpClient client, string language, string destination, IProgress<string> progress)
+        public async Task DownloadAsync(HttpClient client, string language, string destination, IProgress<string> progress,
+            Action beforeWrite = null)
         {
             if (chapters == null)
             {
@@ -196,6 +197,7 @@ namespace GI_Subtitles.Common
                 skipped += MergeChapter(map, chapter, rows);
             }
             Logger.Log.Info($"SilverPalace {revision} {language}: {map.Count} texts, {skipped} empty slots.");
+            beforeWrite?.Invoke();
             File.WriteAllText(destination, JsonConvert.SerializeObject(map));
         }
     }
