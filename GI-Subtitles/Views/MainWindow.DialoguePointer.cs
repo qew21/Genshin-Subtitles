@@ -356,7 +356,7 @@ namespace GI_Subtitles.Views
                     string line = ReadButtonLines(ocr);
                     bool readable = ocr.TextBlocks.Where(b => b.Score >= 0.85f && b.Text != null)
                         .Sum(b => b.Text.Count(char.IsLetterOrDigit)) >= 3;
-                    string translation = matcher.FindClosestMatch(line, out string key);
+                    string translation = matcher.FindChoiceMatch(line, out string key);
                     return (line, translation, key, readable);
                 });
                 current = epoch == _choiceEpoch && _requestedChoice == target && DialogueInForeground &&
