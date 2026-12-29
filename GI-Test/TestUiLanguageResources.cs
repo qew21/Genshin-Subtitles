@@ -196,6 +196,7 @@ namespace GI_Test
                 "Repo_Checking", "Repo_NotChecked", "Repo_NotConfigured", "Repo_Newer", "Repo_LastKnown",
                 "Repo_NotificationTitle", "Repo_NotificationMessage", "Pack_SelectDownload", "Pack_SelectOutput",
                 "Pack_DownloadFailed", "Pack_InvalidSource", "Pack_InstallFailed",
+                "Config_CpuDiagnostics", "Config_CpuDiagnostics_Tooltip",
                 "Pack_InvalidOutput", "Pack_CopyUrl", "Pack_Copied", "Pack_CopyFailed", "Pack_Loaded", "Pack_Downloading" })
                 Assert.IsFalse(string.IsNullOrWhiteSpace(dictionary[key] as string), culture + ": " + key);
             string title = string.Format((string)dictionary["Repo_NotificationTitle"], "原神");

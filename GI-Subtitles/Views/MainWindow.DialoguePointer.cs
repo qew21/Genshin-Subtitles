@@ -47,6 +47,7 @@ namespace GI_Subtitles.Views
 
         private void UpdateDialoguePointerTimer()
         {
+            if (CpuDiagnosticsEnabled) UpdateCpuDiagnostics();
             if (DialogueEnabled)
             {
                 if (!_choiceTimer.IsEnabled) _choiceTimer.Start();
@@ -155,7 +156,7 @@ namespace GI_Subtitles.Views
                     Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
                     {
                         if (epoch == _choiceEpoch && _captureImmediately && !_choiceCaptureBusy && DialogueInForeground)
-                            CaptureDialoguePointer(area);
+                            CaptureDialoguePointer(area, pointer);
                     }));
                 }
                 if (up) _choices.Release(pointer, time);
@@ -194,41 +195,51 @@ namespace GI_Subtitles.Views
                     new Pixel(position.X - area.Client.Left, position.Y - area.Client.Top));
                 int interval = _choices.CaptureInterval(pointer, familiar);
                 if (_choiceCaptureBusy || (!_captureImmediately && unchecked(now - _lastChoiceCapture) < interval)) return;
-                CaptureDialoguePointer(area);
+                CaptureDialoguePointer(area, pointer);
             }
             catch (Exception ex) { DialogueFailure(ex); }
         }
 
-        private async void CaptureDialoguePointer(DialogueChoiceArea area)
+        private async void CaptureDialoguePointer(DialogueChoiceArea area, Pixel requestedAt)
         {
             _captureImmediately = false;
             _lastChoiceCapture = Environment.TickCount;
             _choiceCaptureBusy = true;
             int epoch = _choiceEpoch;
+            int recognitionEpoch = _recognitionEpoch;
             var handle = _choiceWindow.Handle;
             string game = _choiceGame;
             Mat frame = null;
+            DialogueButtonLocator.Layout layout = null;
+            ChoiceFrameTiming timing = null;
+            bool measure = CpuDiagnosticsEnabled;
+            bool pointerHit = false;
             try
             {
                 int captureStarted = 0, captureFinished = 0;
-                DialogueButtonLocator.Layout layout = null;
                 frame = await Task.Run(() =>
                 {
                     if (!GameWindowLocator.IsForegroundGameWindow(handle)) return null;
-                    // The shared capture backend may wait for a subtitle read.
-                    // Bound the pixel acquisition separately from layout analysis.
-                    captureStarted = Environment.TickCount;
-                    using var bitmap = CaptureRectangleScaled(area.Capture, area.MaxSide, game, handle);
-                    captureFinished = Environment.TickCount;
-                    var pixels = bitmap.ToMat();
+                    if (measure) timing = new ChoiceFrameTiming();
+                    Mat pixels = null;
                     try
                     {
+                        // The shared capture backend may wait for a subtitle read.
+                        // Bound the pixel acquisition separately from layout analysis.
+                        captureStarted = Environment.TickCount;
+                        using var bitmap = CaptureRectangleScaled(area.Capture, area.MaxSide, game, handle);
+                        captureFinished = Environment.TickCount;
+                        timing?.Captured();
+                        pixels = bitmap.ToMat();
+                        timing?.Converted();
                         layout = area.Detect(pixels);
+                        timing?.Finish();
                         return pixels;
                     }
                     catch
                     {
-                        pixels.Dispose();
+                        timing?.Finish();
+                        pixels?.Dispose();
                         throw;
                     }
                 });
@@ -236,6 +247,7 @@ namespace GI_Subtitles.Views
                 if (!GetCursorPos(out var position))
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
                 var pointer = area.Pointer(position, _overlaySession.Pairs);
+                if (timing != null) pointerHit = layout.HitTest(pointer) != null;
                 var owned = frame;
                 frame = null;
                 _choices.Observe(owned, captureStarted, pointer, layout, captureFinished);
@@ -249,6 +261,8 @@ namespace GI_Subtitles.Views
             {
                 frame?.Dispose();
                 _choiceCaptureBusy = false;
+                if (timing != null && _cpuWindow?.Matches(game, recognitionEpoch, true) == true)
+                    timing.Report(_cpuWindow, layout?.HasRows, pointerHit, requestedAt.X < 0 || requestedAt.Y < 0);
             }
         }
 
@@ -338,12 +352,15 @@ namespace GI_Subtitles.Views
         private async Task RecognizeDialogueButtonAsync(Choice target)
         {
             int epoch = _choiceEpoch;
+            int recognitionEpoch = _recognitionEpoch;
             int? generation = _overlaySession.BusyOcrGeneration;
             string game = _choiceGame;
             var engine = data.engine;
             var matcher = data.Matcher;
             long id = Interlocked.Increment(ref _ocrDiagnosticSequence);
             var timer = Stopwatch.StartNew();
+            double ocrMs = 0;
+            bool measure = CpuDiagnosticsEnabled;
             bool current = false;
             string text = null;
             _isOcrRunning = true;
@@ -352,7 +369,13 @@ namespace GI_Subtitles.Views
                 using var image = target.CopyForOcr();
                 var result = await Task.Run(() =>
                 {
-                    var ocr = engine.DetectTextFromMat(image);
+                    long start = measure ? Stopwatch.GetTimestamp() : 0;
+                    OCRResult ocr;
+                    try { ocr = engine.DetectTextFromMat(image); }
+                    finally
+                    {
+                        if (measure) ocrMs = (Stopwatch.GetTimestamp() - start) * 1000d / Stopwatch.Frequency;
+                    }
                     string line = ReadButtonLines(ocr);
                     bool readable = ocr.TextBlocks.Where(b => b.Score >= 0.85f && b.Text != null)
                         .Sum(b => b.Text.Count(char.IsLetterOrDigit)) >= 3;
@@ -393,8 +416,8 @@ namespace GI_Subtitles.Views
                         original: target.VoiceKey, matchMiss: matchMiss);
                 _pipelineDiagnostics.Record(new PipelineDiagnosticRecord
                 {
-                    Kind = "ocr-options", Id = id, Game = game, Epoch = _recognitionEpoch, Source = "dialogue-options",
-                    TotalMs = timer.Elapsed.TotalMilliseconds, TextLength = text?.Length ?? 0,
+                    Kind = "ocr-options", Id = id, Game = game, Epoch = recognitionEpoch, Source = "dialogue-options",
+                    TotalMs = timer.Elapsed.TotalMilliseconds, OcrMs = ocrMs, TextLength = text?.Length ?? 0,
                     Outcome = !current ? "discarded-or-failed" : miss ? "no-options" : matchMiss ? "match-miss" : "options-recognized"
                 });
                 if (!_recognitionClosing) _ = Dispatcher.BeginInvoke(new Action(ContinueOcrPipeline));

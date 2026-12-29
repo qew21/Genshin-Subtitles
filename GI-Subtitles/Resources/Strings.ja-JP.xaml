@@ -204,6 +204,8 @@
     <sys:String x:Key="Config_PlayVoice" xmlns:sys="clr-namespace:System;assembly=mscorlib">支線音声を有効にする</sys:String>
     <sys:String x:Key="Config_LogDenoise" xmlns:sys="clr-namespace:System;assembly=mscorlib">活動ログで重複認識行を非表示</sys:String>
     <sys:String x:Key="Config_LogDenoise_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">オフにすると、活動ログウィンドウにすべての実行が表示され、重複認識行は薄い表示で印が付きます。ログの表示だけが変わり、記録は削除されず、字幕と音声にも影響しません。</sys:String>
+    <sys:String x:Key="Config_CpuDiagnostics" xmlns:sys="clr-namespace:System;assembly=mscorlib">CPU 診断を記録（今回のみ）</sys:String>
+    <sys:String x:Key="Config_CpuDiagnostics_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">認識中は約 10 秒ごとに CPU 使用率、選択肢の解析と OCR の回数を %APPDATA%\GI-Subtitles\Diagnostics に記録します。画像や認識した文字列は保存しません。</sys:String>
     <sys:String x:Key="Config_DebugSamplingOverlay" xmlns:sys="clr-namespace:System;assembly=mscorlib">認識デバッグパネルを表示</sys:String>
     <sys:String x:Key="Config_DebugSamplingOverlay_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">認識中にサンプリングとスキップ理由、プロセスの CPU とメモリを表示します。認識を一時停止すると非表示になります。</sys:String>
     <sys:String x:Key="Config_SubtitleBackground" xmlns:sys="clr-namespace:System;assembly=mscorlib">半透明の字幕背景を表示</sys:String>

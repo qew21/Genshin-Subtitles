@@ -21,6 +21,7 @@ namespace GI_Subtitles.Services.OCR
         {
             private readonly List<Row> _rows;
             internal Layout(List<Row> rows) => _rows = rows;
+            internal bool HasRows => _rows.Count != 0;
             internal Row HitTest(Point pointer) => _rows.Find(r => r.Contains(pointer));
         }
 

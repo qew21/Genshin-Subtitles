@@ -367,6 +367,7 @@ namespace GI_Subtitles.Views
             RefreshSubtitlePreviewRegions();
             LogDenoiseCheckBox.IsChecked = Config.Get("LogDenoise", true);
             DebugSamplingOverlayCheckBox.IsChecked = _mainWindow.DebugSamplingOverlayEnabled;
+            CpuDiagnosticsCheckBox.IsChecked = _mainWindow.CpuDiagnosticsEnabled;
             BindOcrIntervalSettings();
             BindSubtitleIdleTimeoutSettings();
             RefreshAppliedLayoutUi();
@@ -3324,6 +3325,11 @@ namespace GI_Subtitles.Views
 
             Config.Set("LogDenoise", LogDenoiseCheckBox.IsChecked == true);
             LogDenoiseChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void CpuDiagnosticsCheckBox_Click(object sender, RoutedEventArgs e)
+        {
+            _mainWindow.CpuDiagnosticsEnabled = CpuDiagnosticsCheckBox.IsChecked == true;
         }
 
         private void DebugSamplingOverlayCheckBox_Changed(object sender, RoutedEventArgs e)

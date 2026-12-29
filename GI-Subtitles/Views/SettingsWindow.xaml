@@ -1076,6 +1076,9 @@
                                         <CheckBox x:Name="DebugSamplingOverlayCheckBox" Checked="DebugSamplingOverlayCheckBox_Changed"
                                                   Unchecked="DebugSamplingOverlayCheckBox_Changed" Content="{DynamicResource Config_DebugSamplingOverlay}"
                                                   ToolTip="{DynamicResource Config_DebugSamplingOverlay_Tooltip}" Margin="0,0,0,6"/>
+                                        <CheckBox x:Name="CpuDiagnosticsCheckBox" Click="CpuDiagnosticsCheckBox_Click"
+                                                  Content="{DynamicResource Config_CpuDiagnostics}"
+                                                  ToolTip="{DynamicResource Config_CpuDiagnostics_Tooltip}" Margin="0,0,0,6"/>
                                     </StackPanel>
                                 </Grid>
                             </Border>
