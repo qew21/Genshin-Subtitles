@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using GI_Subtitles.Common;
 
 namespace GI_Subtitles.Services.Translation
 {
@@ -18,6 +19,13 @@ namespace GI_Subtitles.Services.Translation
         private const int MaxNgrams = 10_000_000;
         private const int MaxPostingsPerNgram = 5_000_000;
         private const long MaxTotalPostings = 200_000_000;
+        private const int ReadBufferSize = 1024 * 1024;
+
+        // Both the fingerprint and the index scan large files from start to end.
+        // Batch the small reads issued by SHA256 and BinaryReader on high-latency volumes.
+        private static FileStream OpenSequentialRead(string path) =>
+            new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                ReadBufferSize, FileOptions.SequentialScan);
 
         public static string GetCachePath(string contentJsonPath)
         {
@@ -26,7 +34,7 @@ namespace GI_Subtitles.Services.Translation
 
         public static string CreateFingerprint(string contentJsonPath, string inputLanguage)
         {
-            using (var stream = new FileStream(contentJsonPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var stream = OpenSequentialRead(contentJsonPath))
             using (SHA256 sha256 = SHA256.Create())
             {
                 byte[] hash = sha256.ComputeHash(stream);
@@ -50,7 +58,7 @@ namespace GI_Subtitles.Services.Translation
 
             try
             {
-                using (var stream = new FileStream(cachePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var stream = OpenSequentialRead(cachePath))
                 using (var reader = new BinaryReader(stream, Encoding.UTF8, false))
                 {
                     if (reader.ReadString() != Magic || reader.ReadInt32() != FormatVersion)
@@ -157,13 +165,32 @@ namespace GI_Subtitles.Services.Translation
             }
         }
 
+        // BinaryWriter prefixes each UTF-8 string with a 7-bit encoded byte count.
+        private static long StringSize(string text)
+        {
+            int bytes = Encoding.UTF8.GetByteCount(text);
+            long size = bytes + 1L;
+            while ((bytes >>= 7) != 0) size++;
+            return size;
+        }
+
+        private static long SerializedSize(string fingerprint, OptimizedMatcher matcher)
+        {
+            // Version, language flag, gram size and the three collection counts.
+            long size = StringSize(Magic) + StringSize(fingerprint) + sizeof(bool) + 5L * sizeof(int);
+            foreach (var entry in matcher.Entries)
+                size += StringSize(entry.NormalizedKey) + StringSize(entry.OriginalKey) +
+                    StringSize(entry.Value) + sizeof(int);
+            foreach (var postings in matcher.NgramIndex.Values)
+                size += sizeof(long) + (1L + postings.Count) * sizeof(int);
+            return size + matcher.ShortKeysIndices.LongLength * sizeof(int);
+        }
+
         public static void Save(string cachePath, string fingerprint, OptimizedMatcher matcher)
         {
-            string tempPath = cachePath + ".tmp." + Guid.NewGuid().ToString("N");
-            try
+            GeneratedCacheFile.Write(cachePath, SerializedSize(fingerprint, matcher), stream =>
             {
-                using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                using (var writer = new BinaryWriter(stream, Encoding.UTF8, false))
+                using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
                 {
                     writer.Write(Magic);
                     writer.Write(FormatVersion);
@@ -198,23 +225,7 @@ namespace GI_Subtitles.Services.Translation
                         writer.Write(entryIndex);
                     }
                 }
-
-                if (File.Exists(cachePath))
-                {
-                    File.Replace(tempPath, cachePath, null);
-                }
-                else
-                {
-                    File.Move(tempPath, cachePath);
-                }
-            }
-            finally
-            {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
-            }
+            });
         }
 
         private static int ReadCount(BinaryReader reader, int maximum, string label)

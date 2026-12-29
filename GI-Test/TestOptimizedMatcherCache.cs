@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
+using GI_Subtitles.Common;
 using GI_Subtitles.Services.Translation;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json;
@@ -75,6 +77,87 @@ namespace GI_Test
                 AssertMatchEqual(original, restored, "你好旅行");
                 AssertMatchEqual(original, restored, "世界任");
                 Assert.IsFalse(OptimizedMatcherCache.TryLoad(cachePath, "wrong-fingerprint", out _));
+            });
+        }
+
+        [TestMethod]
+        public void PreallocatedCache_DoesNotPublishShortOrInterruptedWrites()
+        {
+            WithTempDirectory(directory =>
+            {
+                string path = Path.Combine(directory, "map.json");
+                File.WriteAllText(path, "old");
+                Assert.ThrowsExactly<InvalidDataException>(() =>
+                    GeneratedCacheFile.Write(path, 4096, stream => stream.WriteByte(42)));
+                Assert.ThrowsExactly<IOException>(() => GeneratedCacheFile.Write(path, 1, stream =>
+                {
+                    stream.WriteByte(42);
+                    throw new IOException("Interrupted");
+                }));
+                Assert.AreEqual("old", File.ReadAllText(path));
+                CollectionAssert.AreEqual(new[] { path }, Directory.GetFiles(directory));
+                const string value = "{\"你好\":\"Hello\"}";
+                GeneratedCacheFile.WriteJson(path, value);
+                CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(value), File.ReadAllBytes(path));
+            });
+        }
+
+        [TestMethod]
+        public void LargeCache_ReadsMultibyteTextAndChecksDataPastTheFirstBuffer()
+        {
+            WithTempDirectory(directory =>
+            {
+                const string key = "测试文本";
+                string contentPath = Path.Combine(directory, "content.json");
+                string cachePath = OptimizedMatcherCache.GetCachePath(contentPath);
+                string value = new string('译', 360000) + "文";
+                var content = new Dictionary<string, string> { { key, value } };
+                GeneratedCacheFile.WriteJson(contentPath, JsonConvert.SerializeObject(content));
+                string fingerprint = OptimizedMatcherCache.CreateFingerprint(contentPath, "CHS");
+                OptimizedMatcherCache.Save(cachePath, fingerprint, new OptimizedMatcher(content, "CHS"));
+
+                Assert.IsTrue(OptimizedMatcherCache.TryLoad(cachePath, fingerprint, out var restored));
+                Assert.AreEqual(value, restored.ContentDictionary[key]);
+
+                content[key] = value.Substring(0, value.Length - 1) + "句";
+                GeneratedCacheFile.WriteJson(contentPath, JsonConvert.SerializeObject(content));
+                string changed = OptimizedMatcherCache.CreateFingerprint(contentPath, "CHS");
+                Assert.AreNotEqual(fingerprint, changed);
+                Assert.IsFalse(OptimizedMatcherCache.TryLoad(cachePath, changed, out _));
+
+                File.AppendAllText(cachePath, "unexpected");
+                Assert.IsFalse(OptimizedMatcherCache.TryLoad(cachePath, fingerprint, out _));
+            });
+        }
+
+        [TestMethod]
+        public void ForcedRefresh_KeepsExistingFilesOnFailureAndReplacesThemOnRetry()
+        {
+            WithTempDirectory(directory =>
+            {
+                string input = Path.Combine(directory, "TextMapCHS.json");
+                string output = Path.Combine(directory, "TextMapEN.json");
+                string pair = Path.Combine(directory, "pair.json");
+                string cache = OptimizedMatcherCache.GetCachePath(pair);
+                File.WriteAllText(input, "{\"1\":\"测试文本\"}");
+                File.WriteAllText(output, "{\"1\":\"old\"}");
+                MatchDataLoader.Load(input, output, pair, "CHS", "Traveler", false);
+                var originalMap = File.ReadAllBytes(pair);
+                var originalIndex = File.ReadAllBytes(cache);
+
+                File.WriteAllText(output, "{");
+                Assert.Throws<JsonException>(() =>
+                    MatchDataLoader.Load(input, output, pair, "CHS", "Traveler", true));
+                CollectionAssert.AreEqual(originalMap, File.ReadAllBytes(pair));
+                CollectionAssert.AreEqual(originalIndex, File.ReadAllBytes(cache));
+
+                File.WriteAllText(output, "{\"1\":\"new\"}");
+                File.SetLastWriteTimeUtc(output, File.GetLastWriteTimeUtc(pair).AddMinutes(-1));
+                var updated = MatchDataLoader.Load(input, output, pair, "CHS", "Traveler", true);
+                Assert.AreEqual("new", updated.Content["测试文本"]);
+                var cached = MatchDataLoader.Load(input, output, pair, "CHS", "Traveler", false);
+                Assert.IsTrue(cached.LoadedFromMatcherCache);
+                Assert.AreEqual("new", cached.Content["测试文本"]);
             });
         }
 

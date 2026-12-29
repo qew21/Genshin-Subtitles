@@ -260,6 +260,7 @@
       <DependentUpon>Views\Video.xaml</DependentUpon>
     </Compile>
     <Compile Include="Services\Video\VideoProcessor.cs" />
+    <Compile Include="Common\GeneratedCacheFile.cs" />
     <Compile Include="Common\VoiceContentHelper.cs" />
     <Compile Include="Common\RelayCommand.cs" />
     <Compile Include="Common\Logger.cs" />

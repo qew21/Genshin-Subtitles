@@ -1624,12 +1624,19 @@ namespace GI_Subtitles.Views
                     return;
                 }
 
-                var (model, loaded) = await Task.Run(() =>
+                var (model, loaded, modelMs, lockWaitMs) = await Task.Run(() =>
                 {
                     loadingModel = true;
+                    var stage = Stopwatch.StartNew();
                     var ocr = _models.Get(selection.Input);
                     loadingModel = false;
-                    lock (TextSearchLookup.LoadLock) return (ocr, selection.Load(renew));
+                    long modelTime = stage.ElapsedMilliseconds;
+                    stage.Restart();
+                    lock (TextSearchLookup.LoadLock)
+                    {
+                        long wait = stage.ElapsedMilliseconds;
+                        return (ocr, selection.Load(renew), modelTime, wait);
+                    }
                 });
 
                 if (!selection.IsCurrent(_appliedMatch, _overlaySession.AppliedGame)) return;
@@ -1644,7 +1651,8 @@ namespace GI_Subtitles.Views
                 {
                     Logger.Log.Info(
                         $"[Matcher readiness] assigned game={game}, entries={contentDict.Count}, " +
-                        $"fromCache={loaded.LoadedFromMatcherCache}, elapsedMs={loadStopwatch.Elapsed.TotalMilliseconds:F1}");
+                        $"fromCache={loaded.LoadedFromMatcherCache}, elapsedMs={loadStopwatch.Elapsed.TotalMilliseconds:F1}, " +
+                        $"ocrModelMs={modelMs}, lookupLockWaitMs={lockWaitMs}");
                 }
                 Status.Content = string.Format((string)FindResource("Pack_Loaded"), contentDict.Count) + "  " + packLabel;
                 Logger.Log.Debug(Status.Content);

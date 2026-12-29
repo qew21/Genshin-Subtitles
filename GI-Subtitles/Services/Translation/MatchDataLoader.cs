@@ -39,16 +39,13 @@ namespace GI_Subtitles.Services.Translation
             var stopwatch = Stopwatch.StartNew();
             string matcherCachePath = OptimizedMatcherCache.GetCachePath(contentJsonPath);
 
-            if (renew)
-            {
-                if (File.Exists(contentJsonPath)) File.Delete(contentJsonPath);
-                if (File.Exists(matcherCachePath)) File.Delete(matcherCachePath);
-            }
-
+            // A forced rebuild bypasses both caches. Keep each previous file
+            // intact until its replacement is ready to publish.
             string existingFingerprint = null;
-            if (VoiceContentHelper.CanReuseMergedMap(contentJsonPath, inputFilePath, outputFilePath))
+            if (!renew && VoiceContentHelper.CanReuseMergedMap(contentJsonPath, inputFilePath, outputFilePath))
             {
                 existingFingerprint = OptimizedMatcherCache.CreateFingerprint(contentJsonPath, inputLanguage);
+                long fingerprintMs = stopwatch.ElapsedMilliseconds;
                 if (OptimizedMatcherCache.TryLoad(
                     matcherCachePath,
                     existingFingerprint,
@@ -56,7 +53,8 @@ namespace GI_Subtitles.Services.Translation
                 {
                     stopwatch.Stop();
                     Logger.Log.Info(
-                        $"Loaded matcher cache with {cachedMatcher.ContentDictionary.Count} entries in {stopwatch.ElapsedMilliseconds} ms.");
+                        $"Loaded matcher cache with {cachedMatcher.ContentDictionary.Count} entries in {stopwatch.ElapsedMilliseconds} ms. " +
+                        $"fingerprintMs={fingerprintMs}, indexLoadMs={stopwatch.ElapsedMilliseconds - fingerprintMs}");
                     return new LoadedMatchData(
                         cachedMatcher.ContentDictionary,
                         cachedMatcher,
@@ -68,10 +66,13 @@ namespace GI_Subtitles.Services.Translation
                 inputFilePath,
                 outputFilePath,
                 userName,
-                contentJsonPath);
+                contentJsonPath,
+                renew,
+                out bool rebuilt);
             var matcher = new OptimizedMatcher(content, inputLanguage);
-            string newFingerprint = existingFingerprint ??
-                OptimizedMatcherCache.CreateFingerprint(contentJsonPath, inputLanguage);
+            string newFingerprint = rebuilt || existingFingerprint == null
+                ? OptimizedMatcherCache.CreateFingerprint(contentJsonPath, inputLanguage)
+                : existingFingerprint;
 
             try
             {

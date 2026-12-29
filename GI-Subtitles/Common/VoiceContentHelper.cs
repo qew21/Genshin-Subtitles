@@ -26,11 +26,16 @@ namespace GI_Subtitles.Common
         }
 
         public static Dictionary<string, string> CreateVoiceContentDictionary(string inputFilePath, string outputFilePath,
-            string userName, string contentPath = null)
+            string userName, string contentPath = null) =>
+            CreateVoiceContentDictionary(inputFilePath, outputFilePath, userName, contentPath, false, out _);
+
+        internal static Dictionary<string, string> CreateVoiceContentDictionary(string inputFilePath, string outputFilePath,
+            string userName, string contentPath, bool renew, out bool rebuilt)
         {
+            rebuilt = false;
             var jsonFilePath = contentPath ?? Path.Combine(Path.GetDirectoryName(inputFilePath),
                 $"{Path.GetFileNameWithoutExtension(inputFilePath)}_{Path.GetFileNameWithoutExtension(outputFilePath)}.json");
-            if (CanReuseMergedMap(jsonFilePath, inputFilePath, outputFilePath))
+            if (!renew && CanReuseMergedMap(jsonFilePath, inputFilePath, outputFilePath))
             {
                 try
                 {
@@ -64,7 +69,8 @@ namespace GI_Subtitles.Common
                 }
             }
             var contentJson = JsonConvert.SerializeObject(voiceContentDict, Formatting.Indented);
-            File.WriteAllText(jsonFilePath, contentJson);
+            GeneratedCacheFile.WriteJson(jsonFilePath, contentJson);
+            rebuilt = true;
             return voiceContentDict;
         }
 
@@ -176,7 +182,7 @@ namespace GI_Subtitles.Common
                 }
             }
 
-            File.WriteAllText(mergedPath, JsonConvert.SerializeObject(merged, Formatting.Indented));
+            GeneratedCacheFile.WriteJson(mergedPath, JsonConvert.SerializeObject(merged, Formatting.Indented));
             return mergedPath;
         }
 
