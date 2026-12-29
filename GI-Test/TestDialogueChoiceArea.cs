@@ -115,6 +115,97 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void MovingEmptyPanelsSkipContourSearchAndAChangedPixelInvalidatesTheCache()
+        {
+            var area = new DialogueChoiceArea(new Rectangle(-1920, 20, 1920, 1080));
+            using (var image = new Mat(area.FrameSize, MatType.CV_8UC1, Scalar.All(130)))
+            {
+                for (int i = 0; i < 5; i++)
+                {
+                    image.SetTo(Scalar.All(130 + i));
+                    Cv2.Rectangle(image, new Rect(100 + i, 310, 600, 60), Scalar.All(40), -1);
+                    Assert.AreSame(DialogueButtonLocator.Layout.NoInk, area.Detect(image));
+                    Assert.IsFalse(area.LayoutReused);
+                }
+                Assert.IsFalse(area.Detect(image).HasRows);
+                Assert.IsTrue(area.LayoutReused);
+                image.Set<byte>(image.Rows - 1, image.Cols - 1, 135);
+                Assert.AreSame(DialogueButtonLocator.Layout.NoInk, area.Detect(image));
+                Assert.IsFalse(area.LayoutReused);
+                TestDialogueButtonLocator.DrawChoice(image, 160, 340, 30, true);
+                var layout = area.Detect(image);
+                Assert.IsNotNull(layout.HitTest(new Point(320, 340)));
+                Assert.IsFalse(area.LayoutReused);
+                Assert.AreSame(layout, area.Detect(image));
+                Assert.IsTrue(area.LayoutReused);
+                var nextWindow = new DialogueChoiceArea(area.Client);
+                Assert.AreNotSame(layout, nextWindow.Detect(image));
+                Assert.IsFalse(nextWindow.LayoutReused);
+            }
+        }
+
+        [TestMethod]
+        [DataRow("I", false)]
+        [DataRow("!", true)]
+        [DataRow("OK", false)]
+        [DataRow("No", true)]
+        public void ShortSingleChoiceSurvivesTheInkCheck(string text, bool inverted)
+        {
+            var area = new DialogueChoiceArea(new Rectangle(0, 0, 3840, 2160));
+            using (var image = new Mat(area.FrameSize, MatType.CV_8UC4, Scalar.All(128)))
+            {
+                var paper = Scalar.All(inverted ? 230 : 40);
+                var ink = Scalar.All(inverted ? 45 : 220);
+                Cv2.Rectangle(image, new Rect(110, 320, 340, 68), paper, -1);
+                Cv2.Circle(image, new Point(144, 354), 17, ink, -1);
+                Cv2.PutText(image, text, new Point(178, 363), HersheyFonts.HersheySimplex,
+                    0.95, ink, 2, LineTypes.AntiAlias);
+                Assert.IsNotNull(area.Detect(image).HitTest(new Point(205, 354)));
+            }
+        }
+
+        [TestMethod]
+        public void WidelySpacedPlainGlyphsSurviveTheInkCheck()
+        {
+            var area = new DialogueChoiceArea(new Rectangle(0, 0, 1920, 1080));
+            using (var image = new Mat(area.FrameSize, MatType.CV_8UC1, Scalar.All(130)))
+            {
+                Cv2.Rectangle(image, new Rect(100, 310, 680, 64), Scalar.All(40), -1);
+                foreach (int x in new[] { 275, 435, 595 })
+                    Cv2.Rectangle(image, new Rect(x, 328, 5, 28), Scalar.All(220), -1);
+                Assert.IsNotNull(area.Detect(image).HitTest(new Point(435, 340)));
+            }
+        }
+
+        [TestMethod]
+        public void ReusedFrameKeepsFreshClickTimesAndReusedBlankStillConfirms()
+        {
+            var area = new DialogueChoiceArea(new Rectangle(0, 0, 1920, 1080));
+            var point = new Point(400, 300);
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    var image = new Mat(area.FrameSize, MatType.CV_8UC3, Scalar.All(128));
+                    TestDialogueButtonLocator.DrawChoice(image, 300, 300, 30, false);
+                    tracker.Observe(image, 100 + i * 320, Outside, area.Detect(image));
+                    Assert.AreEqual(i > 0, area.LayoutReused);
+                }
+                // The first frame is already expired. A fast press must hit the latest one.
+                Assert.IsTrue(tracker.Press(point, 760));
+                tracker.Release(point, 775);
+                Assert.IsNotNull(tracker.Current(Outside, 780));
+                for (int i = 0; i < 2; i++)
+                {
+                    var blank = new Mat(area.FrameSize, MatType.CV_8UC3, Scalar.All(128));
+                    tracker.Observe(blank, 810 + i * 90, Outside, area.Detect(blank));
+                    Assert.AreEqual(i > 0, area.LayoutReused);
+                    Assert.AreEqual(i > 0, tracker.Confirmed);
+                }
+            }
+        }
+
+        [TestMethod]
         public void InactivePointerSlowsScanningButAnUnresolvedPressStillGetsFastConfirmation()
         {
             using (var tracker = new DialogueChoiceTracker())

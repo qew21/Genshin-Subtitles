@@ -19,10 +19,38 @@ namespace GI_Subtitles.Services.OCR
 
         internal sealed class Layout
         {
+            internal static readonly Layout NoInk = new Layout(new List<Row>());
             private readonly List<Row> _rows;
             internal Layout(List<Row> rows) => _rows = rows;
             internal bool HasRows => _rows.Count != 0;
             internal Row HitTest(Point pointer) => _rows.Find(r => r.Contains(pointer));
+        }
+
+        // Owned by one capture area, which serializes its background work.
+        // Only the detector's input is cached. Click tracking still receives
+        // every fresh color frame with its original capture timestamps.
+        internal sealed class FrameCache
+        {
+            private byte[] _pixels;
+            private Size _size, _client;
+            private Layout _layout;
+            internal bool Reused { get; private set; }
+
+            internal Layout Lookup(byte[] pixels, int count, Size size, Size client)
+            {
+                Reused = _layout != null && size == _size && client == _client &&
+                    pixels.AsSpan(0, count).SequenceEqual(_pixels);
+                return Reused ? _layout : null;
+            }
+
+            internal void Store(byte[] pixels, int count, Size size, Size client, Layout layout)
+            {
+                if (_pixels == null || _pixels.Length != count) _pixels = new byte[count];
+                Buffer.BlockCopy(pixels, 0, _pixels, 0, count);
+                _size = size;
+                _client = client;
+                _layout = layout;
+            }
         }
 
         private sealed class Candidate
@@ -44,7 +72,7 @@ namespace GI_Subtitles.Services.OCR
             return true;
         }
 
-        internal static Layout Detect(Mat frame, Size? clientSize = null)
+        internal static Layout Detect(Mat frame, Size? clientSize = null, FrameCache cache = null)
         {
             if (frame == null || frame.Empty())
                 return new Layout(new List<Row>());
@@ -58,27 +86,63 @@ namespace GI_Subtitles.Services.OCR
                 Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
             else return new Layout(new List<Row>());
 
-            int count = gray.Width * gray.Height;
+            Size size = gray.Size();
+            int count = size.Width * size.Height;
             byte[] pixels = ArrayPool<byte>.Shared.Rent(count);
             try
             {
                 Marshal.Copy(gray.Data, pixels, 0, count);
+                var previous = cache?.Lookup(pixels, count, size, client);
+                if (previous != null) return previous;
                 int unit = Math.Max(6, (int)Math.Round(Math.Min(client.Height, client.Width * 0.7) / 32));
-                var candidates = new List<Candidate>();
-                FindSymbolRows(gray, pixels, unit, candidates);
-                foreach (var panel in PlainChoiceLocator.Detect(gray, client))
-                {
-                    candidates.Add(new Candidate
-                    {
-                        Body = panel.Button, Text = panel.Text, Standalone = panel.Standalone
-                    });
-                }
-                return Resolve(candidates, pixels, gray.Width);
+                var result = HasPossibleInk(pixels, size, unit)
+                    ? DetectRows(gray, pixels, client, unit)
+                    : Layout.NoInk;
+                cache?.Store(pixels, count, size, client, result);
+                return result;
             }
             finally
             {
                 ArrayPool<byte>.Shared.Return(pixels);
             }
+        }
+
+        // Two strokes, or a marker and a single glyph, produce four alternating
+        // edges. Inspect the whole scanline: short labels can be widely spaced.
+        // Compare over two pixels to retain antialiased edges. A single possible
+        // line in either polarity warrants the full, uncropped layout search.
+        private static bool HasPossibleInk(byte[] pixels, Size size, int unit)
+        {
+            int pitch = Math.Max(1, unit / 10);
+            for (int y = 0; y < size.Height; y += pitch)
+            {
+                int offset = y * size.Width;
+                int direction = 0, edges = 0;
+                for (int x = 2; x < size.Width; x++)
+                {
+                    int delta = pixels[offset + x] - pixels[offset + x - 2];
+                    if (delta > -36 && delta < 36) continue;
+                    int sign = delta > 0 ? 1 : -1;
+                    if (sign == direction) continue;
+                    direction = sign;
+                    if (++edges == 4) return true;
+                }
+            }
+            return false;
+        }
+
+        private static Layout DetectRows(Mat gray, byte[] pixels, Size client, int unit)
+        {
+            var candidates = new List<Candidate>();
+            FindSymbolRows(gray, pixels, unit, candidates);
+            foreach (var panel in PlainChoiceLocator.Detect(gray, client))
+            {
+                candidates.Add(new Candidate
+                {
+                    Body = panel.Button, Text = panel.Text, Standalone = panel.Standalone
+                });
+            }
+            return Resolve(candidates, pixels, gray.Width);
         }
 
         private static void FindSymbolRows(Mat gray, byte[] pixels, int unit, List<Candidate> candidates)

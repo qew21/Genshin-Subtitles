@@ -11,6 +11,8 @@ namespace GI_Subtitles.Services.OCR
     internal readonly struct DialogueChoiceArea
     {
         private const int AnalysisMaxSide = 1920;
+        private readonly DialogueButtonLocator.FrameCache _cache;
+        internal bool LayoutReused => _cache.Reused;
         internal Rectangle Client { get; }
         internal Rectangle Active { get; }
         internal Rectangle Capture { get; }
@@ -21,6 +23,7 @@ namespace GI_Subtitles.Services.OCR
         internal DialogueChoiceArea(Rectangle client)
         {
             if (client.Width <= 0 || client.Height <= 0) throw new ArgumentOutOfRangeException(nameof(client));
+            _cache = new DialogueButtonLocator.FrameCache();
             Client = client;
             int left = (int)Math.Ceiling(client.Width * 0.45);
             int top = (int)Math.Ceiling(client.Height * 0.15);
@@ -69,7 +72,7 @@ namespace GI_Subtitles.Services.OCR
         {
             if (frame.Size() != FrameSize)
                 throw new ArgumentException($"Expected a {FrameSize} dialogue crop, received {frame.Size()}.", nameof(frame));
-            return DialogueButtonLocator.Detect(frame, ClientSize);
+            return DialogueButtonLocator.Detect(frame, ClientSize, _cache);
         }
     }
 }

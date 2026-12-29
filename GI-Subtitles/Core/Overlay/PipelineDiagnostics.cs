@@ -101,6 +101,11 @@ namespace GI_Subtitles.Core.Overlay
         public double ChoiceConversionMs { get; private set; }
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Include)]
         public int ChoiceLayouts { get; private set; }
+        // Subsets of ChoiceLayouts. Its time still includes the precheck and comparison.
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Include)]
+        public int ChoiceNoInkSkips { get; private set; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Include)]
+        public int ChoiceLayoutReuses { get; private set; }
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Include)]
         public int LayoutsRequestedOutsideArea { get; private set; }
         public double ChoiceLayoutMs { get; private set; }
@@ -131,7 +136,8 @@ namespace GI_Subtitles.Core.Overlay
         }
 
         internal void ObserveFrame(double captureMs, double? conversionMs, double? layoutMs,
-            double? threadCpuMs, double? layoutThreadCpuMs, bool? hasRows, bool pointerHit, bool outside = false)
+            double? threadCpuMs, double? layoutThreadCpuMs, bool? hasRows, bool pointerHit, bool outside = false,
+            bool noInk = false, bool reused = false)
         {
             if (!_options) return;
             ChoiceCaptures++;
@@ -140,6 +146,8 @@ namespace GI_Subtitles.Core.Overlay
             if (layoutMs.HasValue)
             {
                 ChoiceLayouts++;
+                if (reused) ChoiceLayoutReuses++;
+                else if (noInk) ChoiceNoInkSkips++;
                 ChoiceLayoutMs += layoutMs.Value;
                 if (outside) LayoutsRequestedOutsideArea++;
             }

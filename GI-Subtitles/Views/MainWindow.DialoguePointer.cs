@@ -66,6 +66,7 @@ namespace GI_Subtitles.Views
             _choiceEpoch++;
             _choiceInput.Stop();
             _choiceWindow = null;
+            _choiceArea = default;
             _choiceMatcher = null;
             _choiceGame = null;
             _choices.Patterns = null;
@@ -262,7 +263,8 @@ namespace GI_Subtitles.Views
                 frame?.Dispose();
                 _choiceCaptureBusy = false;
                 if (timing != null && _cpuWindow?.Matches(game, recognitionEpoch, true) == true)
-                    timing.Report(_cpuWindow, layout?.HasRows, pointerHit, requestedAt.X < 0 || requestedAt.Y < 0);
+                    timing.Report(_cpuWindow, layout?.HasRows, pointerHit, requestedAt.X < 0 || requestedAt.Y < 0,
+                        layout == DialogueButtonLocator.Layout.NoInk, layout != null && area.LayoutReused);
             }
         }
 

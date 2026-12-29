@@ -108,10 +108,10 @@ namespace GI_Subtitles.Views
                 _endCpu = CpuTicks();
             }
 
-            internal void Report(PipelineCpuWindow window, bool? hasRows, bool hit, bool outside) =>
+            internal void Report(PipelineCpuWindow window, bool? hasRows, bool hit, bool outside, bool noInk, bool reused) =>
                 window.ObserveFrame(_capture ?? _end, (_converted ?? _end) - _capture, _end - _converted,
                     (_endCpu - _cpu) / (double)TimeSpan.TicksPerMillisecond,
-                    (_endCpu - _layoutCpu) / (double)TimeSpan.TicksPerMillisecond, hasRows, hit, outside);
+                    (_endCpu - _layoutCpu) / (double)TimeSpan.TicksPerMillisecond, hasRows, hit, outside, noInk, reused);
         }
     }
 }

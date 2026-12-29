@@ -58,9 +58,9 @@ namespace GI_Test
             for (int i = 0; i < 3; i++)
                 buffer.Record(new PipelineDiagnosticRecord { Game = "Game", Epoch = 7, Kind = "ocr", OcrMs = 75, TotalMs = 110 });
             buffer.Record(new PipelineDiagnosticRecord { Game = "Game", Epoch = 7, Kind = "ocr-options", OcrMs = 40, TotalMs = 90 });
-            window.ObserveFrame(350, 5, 60, 70, 50, hasRows: false, pointerHit: false, outside: true);
+            window.ObserveFrame(350, 5, 60, 70, 50, hasRows: false, pointerHit: false, outside: true, noInk: true);
             window.ObserveFrame(350, 5, 60, 65, 40, hasRows: true, pointerHit: false);
-            window.ObserveFrame(350, 5, 60, 65, 30, hasRows: true, pointerHit: true);
+            window.ObserveFrame(350, 5, 60, 65, 30, hasRows: true, pointerHit: true, reused: true);
             var row = window.Finish(start + 10L * Stopwatch.Frequency, TimeSpan.FromSeconds(13), 8);
             Assert.AreEqual("cpu-window", row.Kind);
             Assert.AreEqual("options-on", row.Outcome);
@@ -78,6 +78,8 @@ namespace GI_Test
             Assert.AreEqual(15d, window.ChoiceConversionMs);
             Assert.AreEqual(180d, window.ChoiceLayoutMs);
             Assert.AreEqual(3, window.ChoiceLayouts);
+            Assert.AreEqual(1, window.ChoiceNoInkSkips);
+            Assert.AreEqual(1, window.ChoiceLayoutReuses);
             Assert.AreEqual(1, window.LayoutsRequestedOutsideArea);
             Assert.AreEqual(1, window.EmptyLayouts);
             Assert.AreEqual(1, window.PointerHits);
