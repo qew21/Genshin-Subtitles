@@ -23,7 +23,25 @@
     <sys:String x:Key="Pack_NoOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">出力言語が未選択です</sys:String>
     <sys:String x:Key="Pack_NoSecondOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">第2出力言語が未選択です</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">リポジトリ情報</sys:String>
-    <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">最終更新：</sys:String>
+    <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">リポジトリ更新日時：</sys:String>
+    <sys:String x:Key="Repo_NotConfigured" xmlns:sys="clr-namespace:System;assembly=mscorlib">このゲームには更新情報がありません。</sys:String>
+    <sys:String x:Key="Repo_NotChecked" xmlns:sys="clr-namespace:System;assembly=mscorlib">未確認です。下のボタンで更新日を確認できます。</sys:String>
+    <sys:String x:Key="Repo_Checking" xmlns:sys="clr-namespace:System;assembly=mscorlib">確認中…</sys:String>
+    <sys:String x:Key="Repo_LastKnown" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}（前回の結果です。取得に失敗しました。再試行してください）</sys:String>
+    <sys:String x:Key="Repo_Newer" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}　リポジトリが更新されました。下の言語パックを確認してください。</sys:String>
+    <sys:String x:Key="Repo_NotificationTitle" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}の言語パックリポジトリが更新されました</sys:String>
+    <sys:String x:Key="Repo_NotificationMessage" xmlns:sys="clr-namespace:System;assembly=mscorlib">更新日時は {0} です。クリックしてローカルの言語パックとダウンロード対象を確認できます。</sys:String>
+    <sys:String x:Key="Pack_SelectDownload" xmlns:sys="clr-namespace:System;assembly=mscorlib">ダウンロードする言語を1つ以上選択してください。</sys:String>
+    <sys:String x:Key="Pack_SelectOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">出力言語を1つ以上選択してください。</sys:String>
+    <sys:String x:Key="Pack_InvalidOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">出力言語が無効です。選び直してください。</sys:String>
+    <sys:String x:Key="Pack_CopyUrl" xmlns:sys="clr-namespace:System;assembly=mscorlib">クリックしてダウンロードリンクをコピー</sys:String>
+    <sys:String x:Key="Pack_Copied" xmlns:sys="clr-namespace:System;assembly=mscorlib">ダウンロードリンクをコピーしました</sys:String>
+    <sys:String x:Key="Pack_CopyFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">リンクをコピーできません。クリップボードを確認して再試行してください。</sys:String>
+    <sys:String x:Key="Pack_Loaded" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0:N0} 件を読み込みました</sys:String>
+    <sys:String x:Key="Pack_Downloading" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} の {1} データをダウンロード中…</sys:String>
+    <sys:String x:Key="Pack_DownloadFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}（{1}）のダウンロードに失敗しました。ネットワークを確認して再試行してください。{2}</sys:String>
+    <sys:String x:Key="Pack_InvalidSource" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}（{1}）のダウンロード元が無効です。ゲーム設定の一覧とファイルの URL を確認してください。</sys:String>
+    <sys:String x:Key="Pack_InstallFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} の言語パックをインストールできません。ファイルと保存先を確認してください。{1}</sys:String>
     <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">ダウンロードが遅い場合は、</sys:String>
     <sys:String x:Key="Download_Quark" xmlns:sys="clr-namespace:System;assembly=mscorlib">Quark ドライブ</sys:String>
     <sys:String x:Key="Download_Install" xmlns:sys="clr-namespace:System;assembly=mscorlib">から対象ゲームの言語パックをダウンロードし、中のファイルを以下のフォルダーに保存してください。</sys:String>

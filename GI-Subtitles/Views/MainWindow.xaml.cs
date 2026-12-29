@@ -1415,7 +1415,9 @@ namespace GI_Subtitles.Views
             notify = new INotifyIcon();
             notify.SetSession(_overlaySession);
             notifyIcon = notify.InitializeNotifyIcon(Scale);
-            notifyIcon.BalloonTipClicked += SubtitleOverlapNotificationClicked;
+            _notifications = new TrayNotifications(action => Dispatcher.BeginInvoke(DispatcherPriority.Background, action));
+            notifyIcon.BalloonTipClicked += (_, __) => _notifications.Complete(clicked: true);
+            notifyIcon.BalloonTipClosed += (_, __) => _notifications.Complete(clicked: false);
             Stopwatch settingsInitStopwatch = debug ? Stopwatch.StartNew() : null;
             data = new SettingsWindow(version, notify, Scale, _overlaySession, this);
             if (debug)
@@ -1462,38 +1464,8 @@ namespace GI_Subtitles.Views
             }
             else
             {
-                Task.Run(async () => await data.Load());
-                Task.Run(async () =>
-                {
-                    try
-                    {
-                        var modify = await data.GetRepositoryModificationDate(data.repoUrl, Game);
-                        DateTime inputDate = data.GetLocalFileDates(InputLanguage, OutputLanguage, Game);
-
-                        if (DateTime.TryParse(modify, out DateTime repoDate))
-                        {
-                            if (repoDate > inputDate)
-                            {
-                                System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                                {
-                                    notifyIcon.ShowBalloonTip(3000, "Language pack update notification", $"Repository update time: {repoDate}, local modification time: {inputDate}", ToolTipIcon.Info);
-                                    string originalTitle = data.Title;
-                                    data.Title = $"[Language pack update]{originalTitle}";
-                                    if (!data.IsVisible)
-                                    {
-                                        data.OpenSettings();
-                                    }
-                                    data.Title = originalTitle;
-                                });
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.Log.Error(ex);
-                    }
-                }
-                );
+                _ = Task.Run(async () => await data.Load());
+                _ = data.CheckRepositoryDateAsync(notify: true);
             }
             UpdateOcrSamplingInterval();
             OCRTimer.Tick += GetOCR;    // Delegate: method to execute
@@ -2479,8 +2451,7 @@ namespace GI_Subtitles.Views
         }
 
         private readonly HashSet<string> _warnedSubtitleOverlaps = new HashSet<string>();
-        private string _overlapNotificationGame;
-        private int _overlapNotificationPairId;
+        private TrayNotifications _notifications;
 
         private void CheckSubtitleOverlap(int? recognizedPairIndex, string recognizedText)
         {
@@ -2610,12 +2581,9 @@ namespace GI_Subtitles.Views
                 return;
             }
 
-            _overlapNotificationGame = game;
-            _overlapNotificationPairId = displayPair.Id;
-            notifyIcon.BalloonTipTitle = (string)FindResource("SubtitleOverlap_Title");
-            notifyIcon.BalloonTipText = (string)FindResource("SubtitleOverlap_Message");
-            notifyIcon.BalloonTipIcon = ToolTipIcon.Warning;
-            notifyIcon.ShowBalloonTip(6000);
+            int pairId = displayPair.Id;
+            ShowNotification((string)FindResource("SubtitleOverlap_Title"), (string)FindResource("SubtitleOverlap_Message"),
+                ToolTipIcon.Warning, () => ShowOverlapActions(game, pairId));
         }
 
         private static bool ContainsDisplayedSubtitleLine(string recognizedText, PairSubtitleBody body)
@@ -2637,15 +2605,30 @@ namespace GI_Subtitles.Views
                 .Where(line => line.Length >= 4);
         }
 
-        private void SubtitleOverlapNotificationClicked(object sender, EventArgs e)
-        {
-            if (notifyIcon?.BalloonTipTitle != (string)FindResource("SubtitleOverlap_Title"))
-            {
-                return;
-            }
+        internal void ShowLanguagePackUpdate(string title, string message, Action open) =>
+            ShowNotification(title, message, ToolTipIcon.Info, open);
 
-            string game = _overlapNotificationGame;
-            int pairId = _overlapNotificationPairId;
+        private void ShowNotification(string title, string message, ToolTipIcon icon, Action onClick)
+        {
+            if (notifyIcon?.Visible != true) return;
+            _notifications.Enqueue(() =>
+            {
+                try
+                {
+                    if (notifyIcon?.Visible == true) notifyIcon.ShowBalloonTip(6000, title, message, icon);
+                    else _notifications.Complete(clicked: false);
+                }
+                catch (Exception ex)
+                {
+                    _notifications.Complete(clicked: false);
+                    Logger.Log.Error(ex);
+                }
+            }, onClick);
+        }
+
+        private void ShowOverlapActions(string game, int pairId)
+        {
+            if (_overlaySession.AppliedGame != game) return;
             var menu = new System.Windows.Controls.ContextMenu
             {
                 Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint

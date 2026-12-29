@@ -6,7 +6,6 @@
         Height="865" Width="980"
         MinHeight="520" MinWidth="760"
         Icon="../Resources/mask.ico" 
-        Topmost="True"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource WindowBackgroundBrush}"
         FontFamily="Segoe UI"
@@ -438,7 +437,14 @@
 
         <TabControl x:Name="SettingsTabs" Grid.Row="1">
             <!-- Tab 1: Language & Data Management -->
-            <TabItem Header="{DynamicResource Tab_Language}">
+            <TabItem x:Name="LanguagePackTab">
+                <TabItem.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{DynamicResource Tab_Language}"/>
+                        <Ellipse x:Name="PackUpdateDot" Fill="{StaticResource AccentBrush}" Width="8" Height="8"
+                                 Margin="6,0,0,0" Visibility="Collapsed"/>
+                    </StackPanel>
+                </TabItem.Header>
                 <ScrollViewer HorizontalScrollBarVisibility="Disabled"
                               VerticalScrollBarVisibility="Auto"
                               Padding="3">
@@ -523,8 +529,7 @@
                                         <Run Text="{DynamicResource Output_Lang}"/>
                                         <Run x:Name="outputFilePathDate"/>
                                     </TextBlock>
-                                    <!-- Optional second output language local file info -->
-                                    <TextBlock Margin="0,4,0,0" TextWrapping="Wrap">
+                                    <TextBlock x:Name="SecondOutputInfo" Margin="0,4,0,0" TextWrapping="Wrap">
                                         <Run Text="{DynamicResource Output_Lang}"/>
                                         <Run x:Name="outputFilePathDate2"/>
                                     </TextBlock>
@@ -533,10 +538,12 @@
 
                             <GroupBox Header="{DynamicResource Repo_Info}" Margin="0,8,0,0">
                                 <StackPanel>
-                                    <TextBlock>
-                                        <Run Text="{DynamicResource Repo_Last_Modified}"/>
-                                        <TextBlock Name="RepoModifiedDate" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    </TextBlock>
+                                    <Border x:Name="RepositoryBanner" Padding="7,4" CornerRadius="5">
+                                        <TextBlock TextWrapping="Wrap">
+                                            <Run Text="{DynamicResource Repo_Last_Modified}"/>
+                                            <Run x:Name="RepoModifiedDate" FontWeight="Bold"/>
+                                        </TextBlock>
+                                    </Border>
                                     <DockPanel Margin="0,4,0,0" LastChildFill="True">
                                         <CheckBox x:Name="DownloadInputCheckBox"
                                                   IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}"
@@ -544,7 +551,7 @@
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="InputLangDownloadUrl" Style="{StaticResource LinkTextBox}" Text="" 
                                                  IsReadOnly="True"
-                                                 ToolTip="Click to copy URL"/>
+                                                 ToolTip="{DynamicResource Pack_CopyUrl}"/>
                                     </DockPanel>
                                     <DockPanel Margin="0,4,0,0" LastChildFill="True"
                                                IsEnabled="{Binding IsEnabled, ElementName=DownloadButton}">
@@ -553,7 +560,7 @@
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="OutputLangDownloadUrl" Style="{StaticResource LinkTextBox}" Text="" 
                                                  IsReadOnly="True"
-                                                 ToolTip="Click to copy URL"/>
+                                                 ToolTip="{DynamicResource Pack_CopyUrl}"/>
                                     </DockPanel>
                                     <!-- Optional second output language download link (when multi-output is enabled) -->
                                     <DockPanel x:Name="SecondOutputDownloadPanel" Margin="0,4,0,0" LastChildFill="True">
@@ -563,7 +570,7 @@
                                                   IsChecked="True" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                         <TextBox x:Name="OutputLangDownloadUrl2" Style="{StaticResource LinkTextBox}" Text="" 
                                                  IsReadOnly="True"
-                                                 ToolTip="Click to copy URL"/>
+                                                 ToolTip="{DynamicResource Pack_CopyUrl}"/>
                                     </DockPanel>
                                     <TextBlock Style="{StaticResource SecondaryText}" Margin="0,8,0,0">
                                         <Run Text="{DynamicResource Download_Slow}"/>
@@ -590,7 +597,13 @@
 
                         <Label Grid.Row="4" Name="Status" HorizontalAlignment="Center" Margin="0,6,0,0"
                                Foreground="{StaticResource TextSecondaryBrush}"
-                               Content="Loading..."/>
+                               Content="{DynamicResource Status_Loading}">
+                            <Label.ContentTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+                                </DataTemplate>
+                            </Label.ContentTemplate>
+                        </Label>
                         <Image Grid.Row="5" Name="Capture" HorizontalAlignment="Center" VerticalAlignment="Top"
                                Stretch="Uniform" MaxHeight="180"/>
 

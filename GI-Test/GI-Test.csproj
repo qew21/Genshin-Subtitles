@@ -135,6 +135,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="TestUiLanguageResources.cs" />
+    <Compile Include="TestLanguagePackRepository.cs" />
     <Compile Include="TestDirectoryJunction.cs" />
     <Compile Include="TestStorageTree.cs" />
     <Compile Include="TestGameDataStorage.cs" />

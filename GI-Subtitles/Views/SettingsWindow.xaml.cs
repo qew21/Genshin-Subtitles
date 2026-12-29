@@ -14,7 +14,6 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.IO;
 using System.Threading.Tasks;
-using Newtonsoft.Json.Linq;
 using static System.Windows.Forms.VisualStyles.VisualStyleElement.Window;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -33,7 +32,6 @@ using System.Windows.Markup;
 using System.Collections;
 using System.Globalization;
 using System.Web.UI.WebControls;
-using System.ServiceModel.Syndication;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using Microsoft.Win32;
@@ -57,7 +55,9 @@ namespace GI_Subtitles.Views
     /// </summary>
     public partial class SettingsWindow : Window
     {
-        public string repoUrl = string.Empty;
+        private readonly Dictionary<(string Game, string Url, string Type), LanguagePackRepository> _repositories =
+            new Dictionary<(string, string, string), LanguagePackRepository>();
+        private LanguagePackRepository _repository;
         string Game = Config.Get<string>("Game");
         string InputLanguage = Config.Get<string>("Input");
         string OutputLanguage = Config.Get<string>("Output");
@@ -97,7 +97,7 @@ namespace GI_Subtitles.Views
         private readonly RegionPairSettings _pairSettings;
         private readonly ObservableCollection<RegionPairCard> _pairCards = new ObservableCollection<RegionPairCard>();
         private bool _legacyRegion2ReviewAutoSelected;
-        private bool _openOtherSettingsOnNextShow;
+        private System.Windows.Controls.TabItem _requestedTab;
         private OcrIntervalSettingsView _ocrIntervalView;
         private bool _ocrIntervalBinding;
         private SubtitleIdleTimeoutSettingsView _subtitleIdleTimeoutView;
@@ -316,7 +316,7 @@ namespace GI_Subtitles.Views
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3");
             if (contentDict.Count > 100)
             {
-                Status.Content = $"Loaded {contentDict.Count} key-values";
+                Status.Content = string.Format((string)FindResource("Pack_Loaded"), contentDict.Count);
             }
             notifyIcon = notify;
             DataContext = this;
@@ -381,10 +381,10 @@ namespace GI_Subtitles.Views
                 BindSubtitleIdleTimeoutSettings();
                 RefreshAppliedLayoutUi();
                 RefreshPairPage();
-                if (_openOtherSettingsOnNextShow)
+                if (_requestedTab != null)
                 {
-                    _openOtherSettingsOnNextShow = false;
-                    SettingsTabs.SelectedItem = OtherSettingsTab;
+                    SettingsTabs.SelectedItem = _requestedTab;
+                    _requestedTab = null;
                 }
                 else
                 {
@@ -464,16 +464,23 @@ namespace GI_Subtitles.Views
             }
         }
 
-        public void OpenOtherSettings()
+        public void OpenOtherSettings() => OpenSettingsTab(OtherSettingsTab);
+
+        private void OpenSettingsTab(System.Windows.Controls.TabItem tab)
         {
             Action open = () =>
             {
                 if (!IsVisible)
                 {
-                    _openOtherSettingsOnNextShow = true;
+                    _requestedTab = tab;
                 }
 
-                SettingsTabs.SelectedItem = OtherSettingsTab;
+                SettingsTabs.SelectedItem = tab;
+                if (tab == LanguagePackTab)
+                {
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded,
+                        new Action(() => RepositoryBanner.BringIntoView()));
+                }
                 if (WindowState == System.Windows.WindowState.Minimized)
                 {
                     WindowState = System.Windows.WindowState.Normal;
@@ -1092,11 +1099,13 @@ namespace GI_Subtitles.Views
 
             MigrateLanguageMappings(gameName, configPath);
 
-            repoUrl = _currentGameConfig.RepoUrl;
-            SyncButton.IsEnabled = !string.IsNullOrWhiteSpace(repoUrl);
-            if (SyncButton.IsEnabled) RepoModifiedDate.Text = string.Empty;
-            else RepoModifiedDate.SetResourceReference(System.Windows.Controls.TextBlock.TextProperty,
-                "RepositoryDateUnavailable");
+            var key = (gameName, _currentGameConfig.RepoUrl, _currentGameConfig.RepoType);
+            _repository = null;
+            if (!string.IsNullOrWhiteSpace(key.RepoUrl) && !_repositories.TryGetValue(key, out _repository))
+            {
+                _repository = new LanguagePackRepository(key.RepoUrl, key.RepoType);
+                _repositories.Add(key, _repository);
+            }
         }
 
         private void MigrateLanguageMappings(string gameName, string configPath)
@@ -1356,7 +1365,7 @@ namespace GI_Subtitles.Views
             }
 
             textBox.Text = url ?? string.Empty;
-            textBox.ToolTip = "Click to copy URL";
+            textBox.ToolTip = FindResource("Pack_CopyUrl");
             textBox.Cursor = System.Windows.Input.Cursors.Hand;
             textBox.Foreground = (System.Windows.Media.Brush)FindResource("AccentBrush");
             textBox.TextDecorations = TextDecorations.Underline;
@@ -1511,6 +1520,16 @@ namespace GI_Subtitles.Views
             private string PathFor(string language) => Path.Combine(_folder, $"TextMap{language}.json");
             private string[] Sources => new[] { Input, Output, Second }
                 .Where(lang => !string.IsNullOrEmpty(lang)).Select(PathFor).Distinct().ToArray();
+
+            // Merged legacy maps can be usable without the original source files.
+            // An absent timestamp is unknown and must never trigger an update.
+            internal DateTimeOffset? OldestSourceTime()
+            {
+                if (string.IsNullOrEmpty(Input) || string.IsNullOrEmpty(Output)) return null;
+                var files = Sources.Select(path => new FileInfo(path)).ToArray();
+                if (files.Any(file => !file.Exists)) return null;
+                return files.Min(file => file.LastWriteTimeUtc);
+            }
             private string LegacyOutputPath => string.IsNullOrEmpty(Second) ? PathFor(Output) :
                 Path.Combine(_folder, $"TextMap{Output}_TextMap{Second}.json");
             private string OutputPath => string.IsNullOrEmpty(Second) ? PathFor(Output) :
@@ -1593,7 +1612,7 @@ namespace GI_Subtitles.Views
             {
                 if (!selection.IsCurrent(_appliedMatch, _overlaySession.AppliedGame)) return;
                 EngineLoadFailed = false;
-                Status.Content = "Data loading......";
+                Status.Content = FindResource("Status_Loading");
                 _overlaySession.NoteLanguagePackLoadStarted(packLabel);
                 GameDataStorage.Current.ValidateGame(game);
                 if (!selection.FilesExist())
@@ -1626,7 +1645,7 @@ namespace GI_Subtitles.Views
                         $"[Matcher readiness] assigned game={game}, entries={contentDict.Count}, " +
                         $"fromCache={loaded.LoadedFromMatcherCache}, elapsedMs={loadStopwatch.Elapsed.TotalMilliseconds:F1}");
                 }
-                Status.Content = $"Loaded {contentDict.Count} key-values，{packLabel}";
+                Status.Content = string.Format((string)FindResource("Pack_Loaded"), contentDict.Count) + "  " + packLabel;
                 Logger.Log.Debug(Status.Content);
                 _overlaySession.NoteLanguagePackLoadFinished(packLabel, true);
             }
@@ -1669,8 +1688,8 @@ namespace GI_Subtitles.Views
                 inputFilePathDate.Text = FileInfoText(InputLanguage);
                 outputFilePathDate.Text = string.IsNullOrEmpty(OutputLanguage)
                     ? (string)FindResource("Pack_NoOutput") : FileInfoText(OutputLanguage);
-                outputFilePathDate2.Text = string.IsNullOrEmpty(OutputLanguage2)
-                    ? (string)FindResource("Pack_NoSecondOutput") : FileInfoText(OutputLanguage2);
+                SecondOutputInfo.Visibility = SecondOutputDownloadPanel.Visibility;
+                outputFilePathDate2.Text = string.IsNullOrEmpty(OutputLanguage2) ? "" : FileInfoText(OutputLanguage2);
                 IsDataIncomplete = new MatchSelection(Game, InputLanguage, OutputLanguage, OutputLanguage2).MissingMedium;
                 return folder;
             }
@@ -1682,6 +1701,10 @@ namespace GI_Subtitles.Views
                 outputFilePathDate.Text = outputFilePathDate2.Text = "";
                 IsDataIncomplete = false;
                 return null;
+            }
+            finally
+            {
+                RefreshRepositoryStatus();
             }
         }
 
@@ -1765,115 +1788,78 @@ namespace GI_Subtitles.Views
             return false;
         }
 
-        public DateTime GetLocalFileDates(string input, string output, string game)
+        private bool RefreshRepositoryStatus()
         {
-            string inputFilePath = $"{Path.Combine(dataDir, game)}\\TextMap{input}.json";
-            string outputFilePath = $"{Path.Combine(dataDir, game)}\\TextMap{output}.json";
-            if (File.Exists(inputFilePath))
-            {
-                return File.GetLastWriteTime(inputFilePath);
-            }
-            else if (File.Exists(outputFilePath))
-            {
-                return File.GetLastWriteTime(outputFilePath);
-            }
+            string Localized(string key) => (string)FindResource(key);
+            SyncButton.IsEnabled = _repository != null && !_repository.Checking;
+            bool newer = false;
+            string time = _repository?.Modified?.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            if (_repository == null)
+                RepoModifiedDate.Text = Localized("Repo_NotConfigured");
+            else if (_repository.Checking)
+                RepoModifiedDate.Text = Localized("Repo_Checking");
+            else if (_repository.Failed)
+                RepoModifiedDate.Text = time == null ? Localized("RepositoryDateUnavailable")
+                    : string.Format(Localized("Repo_LastKnown"), time);
+            else if (time == null)
+                RepoModifiedDate.Text = Localized("Repo_NotChecked");
             else
             {
-                return DateTime.Now.AddYears(-1);
+                var selection = new MatchSelection(Game, InputLanguage, OutputLanguage, OutputLanguage2);
+                newer = _repository.IsNewerThan(selection.OldestSourceTime());
+                RepoModifiedDate.Text = newer ? string.Format(Localized("Repo_Newer"), time) : time;
             }
+
+            RepositoryBanner.SetResourceReference(Border.BackgroundProperty, newer ? "AccentSoftBrush" : "SurfaceBrush");
+            RepoModifiedDate.SetResourceReference(TextElement.ForegroundProperty,
+                newer ? "AccentHoverBrush" : "TextPrimaryBrush");
+            PackUpdateDot.Visibility = newer ? Visibility.Visible : Visibility.Collapsed;
+            return newer;
         }
 
-
-        public async Task GetRepositoryModificationDateAsync()
+        internal async Task CheckRepositoryDateAsync(bool notify = false)
         {
-            GameConfig source = _currentGameConfig;
-            SyncButton.IsEnabled = false;
+            var source = _repository;
+            if (source == null || source.Checking) return;
+            var applied = _appliedMatch;
+            var draft = (Game, InputLanguage, OutputLanguage, OutputLanguage2);
             try
             {
-                Logger.Log.Info($"Load start.");
-                string date = await GetRepositoryModificationDate(source.RepoUrl, Game);
-                if (source != _currentGameConfig) return;
-                if (string.IsNullOrEmpty(date))
-                    RepoModifiedDate.SetResourceReference(System.Windows.Controls.TextBlock.TextProperty,
-                        "RepositoryDateUnavailable");
-                else RepoModifiedDate.Text = date;
+                var check = source.CheckAsync(client.GetStringAsync);
+                RefreshRepositoryStatus();
+                await check;
             }
             catch (Exception ex)
             {
-                Logger.Log.Error(ex);
-                if (source == _currentGameConfig) RepoModifiedDate.Text = "Error: " + ex.Message;
+                Logger.Log.Error($"Language pack repository check failed for {draft.Game}: {ex.Message}");
             }
-            finally
+
+            if (source != _repository || Dispatcher.HasShutdownStarted) return;
+            bool newer = RefreshRepositoryStatus();
+            // A late startup result may update the date, but must not advertise
+            // another game or a different selection while editing or downloading.
+            if (!notify || !newer || IsVisible || !DownloadButton.IsEnabled || applied != _appliedMatch ||
+                draft != (Game, InputLanguage, OutputLanguage, OutputLanguage2) || Game != applied.Game)
+                return;
+
+            var metadata = _supportedGames.FirstOrDefault(g => g.Name == Game);
+            string culture = Config.Get("UILang", "zh-CN");
+            string gameName = metadata?.DisplayNames != null && metadata.DisplayNames.TryGetValue(culture, out string name)
+                ? name : Game;
+            string title = string.Format((string)FindResource("Repo_NotificationTitle"), gameName);
+            string message = string.Format((string)FindResource("Repo_NotificationMessage"),
+                source.Modified.Value.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            _mainWindow.ShowLanguagePackUpdate(title, message, () =>
             {
-                if (source == _currentGameConfig)
-                    SyncButton.IsEnabled = !string.IsNullOrWhiteSpace(source.RepoUrl);
-            }
-        }
-
-        public async Task<string> GetRepositoryModificationDate(string url, string gameName)
-        {
-            if (string.IsNullOrEmpty(url)) return string.Empty;
-            string type = _currentGameConfig?.RepoType;
-
-            try
-            {
-                using HttpResponseMessage response = await client.GetAsync(url);
-                response.EnsureSuccessStatusCode();
-                string responseText = await response.Content.ReadAsStringAsync();
-
-                if (string.IsNullOrEmpty(type))
-                {
-                    // Fallback to auto-detect if config is not loaded or RepoType is missing
-                    if (url.Contains("gitlab")) type = "GitLab";
-                    else if (url.EndsWith(".atom")) type = "GitHubAtom";
-                    else if (url.Contains("git.mero.moe")) type = "ZenlessGitMero";
-                }
-
-                if (type == "ZenlessGitMero")
-                {
-                    string pattern = @"datetime=""([^""]*)""";
-                    Match match = Regex.Match(responseText, pattern);
-                    if (match.Success)
-                    {
-                        DateTimeOffset dateTimeOffset = DateTimeOffset.Parse(match.Groups[1].Value);
-                        return dateTimeOffset.LocalDateTime.ToString();
-                    }
-                }
-                else if (type == "GitHubAtom")
-                {
-                    var reader = System.Xml.XmlReader.Create(new System.IO.StringReader(responseText));
-                    var feed = SyndicationFeed.Load(reader);
-                    var item = feed?.Items?.FirstOrDefault();
-                    var dateTime = item?.LastUpdatedTime ?? item?.PublishDate;
-                    return dateTime.ToString();
-                }
-                else if (type == "GitLab")
-                {
-                    JArray jsonArray = JArray.Parse(responseText);
-                    if (jsonArray.Count > 0)
-                    {
-                        var dateList = jsonArray
-                            .Select(d => d["commit"]?["committed_date"]?.ToString())
-                            .Where(d => !string.IsNullOrEmpty(d))
-                            .OrderByDescending(d => d)
-                            .ToList();
-                        return dateList.FirstOrDefault() ?? string.Empty;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                if (!url.Contains("gitlab"))
-                {
-                    Logger.Log.Error(ex);
-                }
-            }
-            return string.Empty;
+                if (_repository == source && draft == (Game, InputLanguage, OutputLanguage, OutputLanguage2)
+                    && DownloadButton.IsEnabled && RefreshRepositoryStatus())
+                    OpenSettingsTab(LanguagePackTab);
+            });
         }
 
         private async void SyncButton_Click(object sender, RoutedEventArgs e)
         {
-            await GetRepositoryModificationDateAsync();
+            await CheckRepositoryDateAsync();
         }
 
         // Capture all three selections together. LoadGameConfig replaces the config on game
@@ -2024,10 +2010,17 @@ namespace GI_Subtitles.Views
             }
         }
 
+        private void ShowPackStatus(string resource, params object[] args)
+        {
+            Status.Content = string.Format((string)FindResource(resource), args);
+            if (Status.IsVisible) Status.BringIntoView();
+        }
+
         private async void DownloadButton_Click(object sender, RoutedEventArgs e)
         {
             // Only one update can own the download progress and status controls.
             if (!DownloadButton.IsEnabled || !TryPrepareGame(Game)) return;
+            string downloadGame = Game;
             DownloadButton.IsEnabled = false;
             try
             {
@@ -2039,7 +2032,7 @@ namespace GI_Subtitles.Views
                 using var guard = GameDataStorage.Current.HoldForDownload(batch.Game);
                 if (batch.Files.Count == 0)
                 {
-                    Status.Content = "Please select at least one language to download.";
+                    ShowPackStatus("Pack_SelectDownload");
                     return;
                 }
 
@@ -2052,11 +2045,7 @@ namespace GI_Subtitles.Views
                     var silverSource = new SilverPalaceTextMapSource();
                     foreach (var file in batch.Files)
                     {
-                        if (!await DownloadFileAsync(batch, file, silverSource))
-                        {
-                            Status.Content = string.Format((string)FindResource("ActivityLog_Result_LanguagePackFailed"), label);
-                            return;
-                        }
+                        if (!await DownloadFileAsync(batch, file, silverSource)) return;
                     }
 
                     // Serialize publication with all reads that rebuild merged maps and matchers.
@@ -2105,12 +2094,12 @@ namespace GI_Subtitles.Views
             catch (Exception ex)
             {
                 Logger.Log.Error(ex);
-                Status.Content = ex.Message;
-                System.Windows.MessageBox.Show(ex.Message);
+                ShowPackStatus("Pack_InstallFailed", downloadGame, ex.Message);
             }
             finally
             {
                 DownloadButton.IsEnabled = true;
+                RefreshRepositoryStatus();
                 RefreshStorageUsage();
             }
         }
@@ -2129,7 +2118,7 @@ namespace GI_Subtitles.Views
             var selectedItems = OutputSelector.SelectedItems.Cast<string>().ToList();
             if (selectedItems.Count == 0)
             {
-                System.Windows.MessageBox.Show("Please select at least one output language.");
+                ShowPackStatus("Pack_SelectOutput");
                 return;
             }
 
@@ -2140,7 +2129,7 @@ namespace GI_Subtitles.Views
             string primaryName = selectedItems[0];
             if (!uiToCode.TryGetValue(primaryName, out var primaryCode))
             {
-                System.Windows.MessageBox.Show("Invalid primary output language.");
+                ShowPackStatus("Pack_InvalidOutput");
                 return;
             }
 
@@ -2150,7 +2139,7 @@ namespace GI_Subtitles.Views
                 string secondName = selectedItems[1];
                 if (!uiToCode.TryGetValue(secondName, out secondCode))
                 {
-                    System.Windows.MessageBox.Show("Invalid secondary output language.");
+                    ShowPackStatus("Pack_InvalidOutput");
                     return;
                 }
             }
@@ -2192,15 +2181,13 @@ namespace GI_Subtitles.Views
             bool hasFileUrlTemplate = !string.IsNullOrWhiteSpace(config.TextMapFileUrlTemplate);
             if (hasFileListUrl != hasFileUrlTemplate)
             {
-                System.Windows.MessageBox.Show(
-                    $"The TextMap catalog configuration for {gameName} is incomplete. " +
-                    "Set both the file list URL and raw file URL template, or remove both to use direct URLs.");
+                ShowPackStatus("Pack_InvalidSource", gameName, language);
                 return false;
             }
             bool useTextMapCatalog = hasFileListUrl && hasFileUrlTemplate;
             if (!Uri.TryCreate(request.Url, UriKind.Absolute, out Uri uri))
             {
-                System.Windows.MessageBox.Show($"Invalid TextMap URL for {gameName} ({language}): {request.Url}");
+                ShowPackStatus("Pack_InvalidSource", gameName, language);
                 return false;
             }
 
@@ -2259,7 +2246,7 @@ namespace GI_Subtitles.Views
                                 {
                                     await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
                                     {
-                                        Status.Content = $"Downloading Medium data for {language}...";
+                                        Status.Content = string.Format((string)FindResource("Pack_Downloading"), language, "Medium");
                                     });
 
                                     await PerformDownloadAsync(mediumUri, tmpMediumFile);
@@ -2292,7 +2279,8 @@ namespace GI_Subtitles.Views
                     attempt++;
                     if (attempt >= MaxRetries)
                     {
-                        System.Windows.MessageBox.Show($"Error: {ex.Message}");
+                        Logger.Log.Error(ex);
+                        ShowPackStatus("Pack_DownloadFailed", gameName, language, ex.Message);
                     }
                     else
                     {
@@ -2453,7 +2441,8 @@ namespace GI_Subtitles.Views
                     int totalParts = additionalUris.Count + 1;
                     await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
                     {
-                        Status.Content = $"Downloading {resourceName} for {language} ({partNumber}/{totalParts})...";
+                        Status.Content = string.Format((string)FindResource("Pack_Downloading"), language, resourceName)
+                            + $" ({partNumber}/{totalParts})";
                     });
                     await PerformDownloadAsync(additionalUris[index], partPath);
                 }
@@ -3264,11 +3253,11 @@ namespace GI_Subtitles.Views
                 try
                 {
                     System.Windows.Clipboard.SetText(textBox.Text);
-                    Status.Content = "URL copied to clipboard";
-                    Logger.Log.Info($"URL copied to clipboard: {textBox.Text}");
+                    Status.Content = FindResource("Pack_Copied");
                 }
                 catch (Exception ex)
                 {
+                    Status.Content = FindResource("Pack_CopyFailed");
                     Logger.Log.Error($"Failed to copy URL to clipboard: {ex.Message}");
                 }
             }

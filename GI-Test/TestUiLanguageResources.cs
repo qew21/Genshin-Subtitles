@@ -192,9 +192,38 @@ namespace GI_Test
             Assert.IsFalse(string.IsNullOrWhiteSpace(dictionary["SubtitleLayout_Status"] as string));
             foreach (string key in new[] { "Config_CaptureBackend", "Config_CaptureDwm", "Config_CaptureLegacy", "Config_CaptureHelp",
                 "Download_Slow", "Download_Quark", "Download_Install", "Link_OpenFailed",
-                "Config_DialogueOptionsUnsupported", "Btn_Sync", "Help_Sync", "RepositoryDateUnavailable" })
+                "Config_DialogueOptionsUnsupported", "Btn_Sync", "Help_Sync", "RepositoryDateUnavailable",
+                "Repo_Checking", "Repo_NotChecked", "Repo_NotConfigured", "Repo_Newer", "Repo_LastKnown",
+                "Repo_NotificationTitle", "Repo_NotificationMessage", "Pack_SelectDownload", "Pack_SelectOutput",
+                "Pack_DownloadFailed", "Pack_InvalidSource", "Pack_InstallFailed",
+                "Pack_InvalidOutput", "Pack_CopyUrl", "Pack_Copied", "Pack_CopyFailed", "Pack_Loaded", "Pack_Downloading" })
                 Assert.IsFalse(string.IsNullOrWhiteSpace(dictionary[key] as string), culture + ": " + key);
+            string title = string.Format((string)dictionary["Repo_NotificationTitle"], "原神");
+            Assert.IsTrue(title.Contains("原神"));
+            if (culture == "zh-CN") Assert.IsTrue(title.Contains("语言包仓库有更新"));
+            foreach (string key in new[] { "Repo_NotificationMessage", "Repo_Newer", "Repo_LastKnown" })
+                Assert.IsTrue(string.Format((string)dictionary[key], "2026-04-25 16:30:00").Contains("2026-04-25 16:30:00"));
         });
+
+        [TestMethod]
+        public void TrayBalloonClicksAreIsolatedAcrossQueuedUpdatesAndOverlapWarnings()
+        {
+            var posted = new Queue<Action>();
+            var tray = new TrayNotifications(posted.Enqueue);
+            var events = new List<string>();
+            tray.Enqueue(() => events.Add("pack"), () => events.Add("open-pack"));
+            tray.Enqueue(() => events.Add("overlap"), () => events.Add("open-overlap"));
+            CollectionAssert.AreEqual(new[] { "pack" }, events);
+            tray.Complete(clicked: false);
+            tray.Complete(clicked: true);
+            tray.Complete(clicked: true);
+            posted.Dequeue()();
+            CollectionAssert.AreEqual(new[] { "pack", "open-pack", "overlap" }, events);
+            tray.Complete(clicked: false);
+            posted.Dequeue()();
+            Assert.AreEqual(3, events.Count);
+            Assert.AreEqual(0, posted.Count);
+        }
 
         [TestMethod]
         public void RemoveBeforeAdd_ReproducesMissingResourceDuringDynamicTextRefresh() => Sta(() =>

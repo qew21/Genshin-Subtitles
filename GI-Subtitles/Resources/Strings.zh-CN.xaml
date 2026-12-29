@@ -28,7 +28,25 @@
     <sys:String x:Key="Pack_NoOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">未选择输出语言</sys:String>
     <sys:String x:Key="Pack_NoSecondOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">未选择第二输出语言</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">仓库信息</sys:String>
-    <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">仓库最后修改：</sys:String>
+    <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">仓库更新时间：</sys:String>
+    <sys:String x:Key="Repo_NotConfigured" xmlns:sys="clr-namespace:System;assembly=mscorlib">此游戏未提供仓库更新时间</sys:String>
+    <sys:String x:Key="Repo_NotChecked" xmlns:sys="clr-namespace:System;assembly=mscorlib">尚未查询，可点击下方“查询更新日期”</sys:String>
+    <sys:String x:Key="Repo_Checking" xmlns:sys="clr-namespace:System;assembly=mscorlib">正在查询…</sys:String>
+    <sys:String x:Key="Repo_LastKnown" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}（上次查询结果，本次查询失败，请重试）</sys:String>
+    <sys:String x:Key="Repo_Newer" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}　仓库有更新，可检查下方勾选的语言包</sys:String>
+    <sys:String x:Key="Repo_NotificationTitle" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}的语言包仓库有更新</sys:String>
+    <sys:String x:Key="Repo_NotificationMessage" xmlns:sys="clr-namespace:System;assembly=mscorlib">仓库更新于 {0}。点击查看本地语言包并选择下载。</sys:String>
+    <sys:String x:Key="Pack_SelectDownload" xmlns:sys="clr-namespace:System;assembly=mscorlib">请至少勾选一种要下载的语言。</sys:String>
+    <sys:String x:Key="Pack_SelectOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">请至少选择一种输出语言。</sys:String>
+    <sys:String x:Key="Pack_InvalidOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">输出语言无效，请重新选择。</sys:String>
+    <sys:String x:Key="Pack_CopyUrl" xmlns:sys="clr-namespace:System;assembly=mscorlib">点击复制下载链接</sys:String>
+    <sys:String x:Key="Pack_Copied" xmlns:sys="clr-namespace:System;assembly=mscorlib">下载链接已复制</sys:String>
+    <sys:String x:Key="Pack_CopyFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">无法复制链接，请检查剪贴板后重试。</sys:String>
+    <sys:String x:Key="Pack_Loaded" xmlns:sys="clr-namespace:System;assembly=mscorlib">已加载 {0:N0} 条文本</sys:String>
+    <sys:String x:Key="Pack_Downloading" xmlns:sys="clr-namespace:System;assembly=mscorlib">正在下载 {0} 的 {1} 数据…</sys:String>
+    <sys:String x:Key="Pack_DownloadFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}（{1}）下载失败，请检查网络后重试。{2}</sys:String>
+    <sys:String x:Key="Pack_InvalidSource" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}（{1}）的下载地址无效，请检查游戏配置中的仓库目录及文件地址。</sys:String>
+    <sys:String x:Key="Pack_InstallFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} 语言包安装失败，请检查文件和存储位置。{1}</sys:String>
     <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">下载慢？可从</sys:String>
     <sys:String x:Key="Download_Quark" xmlns:sys="clr-namespace:System;assembly=mscorlib">夸克网盘</sys:String>
     <sys:String x:Key="Download_Install" xmlns:sys="clr-namespace:System;assembly=mscorlib">下载对应游戏的语言包，将其中的文件放入下方目录。</sys:String>

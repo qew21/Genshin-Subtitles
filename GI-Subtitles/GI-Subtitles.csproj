@@ -149,6 +149,7 @@
     </ApplicationDefinition>
     <Compile Include="Core\UI\ExitCoordinator.cs" />
     <Compile Include="Core\UI\UiLanguageResources.cs" />
+    <Compile Include="Core\UI\TrayNotifications.cs" />
     <Compile Include="Core\Screen\FrameCaptureBatch.cs" />
     <Compile Include="Core\Overlay\PipelineDiagnostics.cs" />
     <Compile Include="Core\Overlay\PipelineDiagnosticLog.cs" />
@@ -206,6 +207,7 @@
     <Compile Include="Core\Input\DialoguePointerInput.cs" />
     <Compile Include="Models\GameConfig.cs" />
     <Compile Include="Models\GameConfigStore.cs" />
+    <Compile Include="Models\LanguagePackRepository.cs" />
     <Compile Include="Models\GameMetadata.cs" />
     <Compile Include="Models\GameCatalog.cs" />
     <Compile Include="Services\OCR\ImageProcessor.cs" />

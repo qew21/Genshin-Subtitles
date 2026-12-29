@@ -23,7 +23,25 @@
     <sys:String x:Key="Pack_NoOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">No output language selected</sys:String>
     <sys:String x:Key="Pack_NoSecondOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">No second output language selected</sys:String>
     <sys:String x:Key="Repo_Info" xmlns:sys="clr-namespace:System;assembly=mscorlib">Repository</sys:String>
-    <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">Last Modified:</sys:String>
+    <sys:String x:Key="Repo_Last_Modified" xmlns:sys="clr-namespace:System;assembly=mscorlib">Repository updated:</sys:String>
+    <sys:String x:Key="Repo_NotConfigured" xmlns:sys="clr-namespace:System;assembly=mscorlib">No update feed is available for this game.</sys:String>
+    <sys:String x:Key="Repo_NotChecked" xmlns:sys="clr-namespace:System;assembly=mscorlib">Not checked yet. Use the date check below.</sys:String>
+    <sys:String x:Key="Repo_Checking" xmlns:sys="clr-namespace:System;assembly=mscorlib">Checking…</sys:String>
+    <sys:String x:Key="Repo_LastKnown" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} (last known time). Check failed. Please retry.</sys:String>
+    <sys:String x:Key="Repo_Newer" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0}　New repository activity. Review the selected packs below.</sys:String>
+    <sys:String x:Key="Repo_NotificationTitle" xmlns:sys="clr-namespace:System;assembly=mscorlib">{0} language pack repository updated</sys:String>
+    <sys:String x:Key="Repo_NotificationMessage" xmlns:sys="clr-namespace:System;assembly=mscorlib">Repository updated on {0}. Click to review local packs and choose downloads.</sys:String>
+    <sys:String x:Key="Pack_SelectDownload" xmlns:sys="clr-namespace:System;assembly=mscorlib">Select at least one language to download.</sys:String>
+    <sys:String x:Key="Pack_SelectOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">Select at least one output language.</sys:String>
+    <sys:String x:Key="Pack_InvalidOutput" xmlns:sys="clr-namespace:System;assembly=mscorlib">Invalid output language. Please select it again.</sys:String>
+    <sys:String x:Key="Pack_CopyUrl" xmlns:sys="clr-namespace:System;assembly=mscorlib">Click to copy the download link</sys:String>
+    <sys:String x:Key="Pack_Copied" xmlns:sys="clr-namespace:System;assembly=mscorlib">Download link copied</sys:String>
+    <sys:String x:Key="Pack_CopyFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">Could not copy the link. Check the clipboard and retry.</sys:String>
+    <sys:String x:Key="Pack_Loaded" xmlns:sys="clr-namespace:System;assembly=mscorlib">Loaded {0:N0} entries</sys:String>
+    <sys:String x:Key="Pack_Downloading" xmlns:sys="clr-namespace:System;assembly=mscorlib">Downloading {1} data for {0}…</sys:String>
+    <sys:String x:Key="Pack_DownloadFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">Could not download {0} ({1}). Check your connection and try again. {2}</sys:String>
+    <sys:String x:Key="Pack_InvalidSource" xmlns:sys="clr-namespace:System;assembly=mscorlib">Invalid download source for {0} ({1}). Check the catalog and file URLs in the game configuration.</sys:String>
+    <sys:String x:Key="Pack_InstallFailed" xmlns:sys="clr-namespace:System;assembly=mscorlib">Failed to install packs for {0}. Check the files and storage location. {1}</sys:String>
     <sys:String x:Key="Download_Slow" xmlns:sys="clr-namespace:System;assembly=mscorlib">Slow download? Get the language pack for your game from</sys:String>
     <sys:String x:Key="Download_Quark" xmlns:sys="clr-namespace:System;assembly=mscorlib">Quark Drive</sys:String>
     <sys:String x:Key="Download_Install" xmlns:sys="clr-namespace:System;assembly=mscorlib">and place its files in the folder below.</sys:String>
