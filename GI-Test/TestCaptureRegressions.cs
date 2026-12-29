@@ -20,6 +20,60 @@ namespace GI_Test
     public class TestCaptureRegressions
     {
         [TestMethod]
+        public void ScaledDesktopCaptureMasksClippedHighDpiButtonsWithoutColorKey()
+        {
+            var capture = new Rectangle(-535, 201, 300, 90);
+            var panel = new Rectangle(-1000, 195, 613, 276);
+            var masks = new[]
+            {
+                panel,
+                new Rectangle(-543, 200, 40, 41),
+                new Rectangle(-498, 200, 40, 41),
+                new Rectangle(-453, 200, 40, 41)
+            };
+            using (var image = new Bitmap(150, 45, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            {
+                var ink = Color.FromArgb(168, 171, 173);
+                using (var graphics = Graphics.FromImage(image))
+                    graphics.Clear(ink);
+
+                MainWindow.FilterDesktopDebugOverlay(image, capture, masks, panel);
+
+                // Half-size capture, first button clipped on the left, all three clipped on top.
+                for (int y = 0; y < image.Height; y++)
+                {
+                    for (int x = 0; x < image.Width; x++)
+                    {
+                        bool button = y < 20 && (x < 16 || (x >= 18 && x < 39) || (x >= 41 && x < 61));
+                        Assert.AreEqual((button ? Color.Black : ink).ToArgb(), image.GetPixel(x, y).ToArgb(),
+                            $"Unexpected pixel at {x}, {y}");
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
+        public void MinimizedDebugButtonsAreMaskedOnlyWhileVisible()
+        {
+            var capture = new Rectangle(800, 200, 300, 90);
+            var restore = new Rectangle(820, 210, 63, 63);
+            var settings = new Rectangle(890, 221, 40, 40);
+            using (var image = new Bitmap(capture.Width, capture.Height))
+            {
+                using (var graphics = Graphics.FromImage(image))
+                    graphics.Clear(Color.White);
+                MainWindow.FilterDesktopDebugOverlay(image, capture, Array.Empty<Rectangle>(), Rectangle.Empty);
+                Assert.AreEqual(Color.White.ToArgb(), image.GetPixel(50, 40).ToArgb());
+                Assert.AreEqual(Color.White.ToArgb(), image.GetPixel(100, 40).ToArgb());
+
+                MainWindow.FilterDesktopDebugOverlay(image, capture, new[] { restore, settings }, Rectangle.Empty);
+                Assert.AreEqual(Color.Black.ToArgb(), image.GetPixel(50, 40).ToArgb());
+                Assert.AreEqual(Color.Black.ToArgb(), image.GetPixel(100, 40).ToArgb());
+                Assert.AreEqual(Color.White.ToArgb(), image.GetPixel(85, 40).ToArgb());
+            }
+        }
+
+        [TestMethod]
         public void DebugTextStillFilteredAfterSlowFrameAndOnLargeScreens()
         {
             MainWindow.PreferFastDebugFilterIfSlow(Stopwatch.GetTimestamp() - Stopwatch.Frequency);
@@ -28,12 +82,17 @@ namespace GI_Test
                 using (var image = new Bitmap(side, side))
                 {
                     var panel = new Rectangle(0, 0, side - 1, side - 1);
+                    var button = new Rectangle(40, 10, 22, 22);
                     var key = Color.FromArgb(159, 214, 165);
                     image.SetPixel(20, 20, key);
+                    image.SetPixel(50, 20, Color.FromArgb(180, 160, 162, 164));
+                    image.SetPixel(62, 20, Color.White);
                     image.SetPixel(side - 1, 20, key);
-                    MainWindow.FilterDebugOverlayPixels(image, new List<Rectangle> { panel },
-                        new List<Rectangle>(), panel, 1);
+                    MainWindow.FilterDebugOverlayPixels(image, new List<Rectangle> { panel, button },
+                        new List<Rectangle> { button }, panel, 1);
                     Assert.AreEqual(Color.Black.ToArgb(), image.GetPixel(20, 20).ToArgb());
+                    Assert.AreEqual(Color.Black.ToArgb(), image.GetPixel(50, 20).ToArgb());
+                    Assert.AreEqual(Color.White.ToArgb(), image.GetPixel(62, 20).ToArgb());
                     Assert.AreEqual(key.ToArgb(), image.GetPixel(side - 1, 20).ToArgb());
                 }
             }

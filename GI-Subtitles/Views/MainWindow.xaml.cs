@@ -891,7 +891,7 @@ namespace GI_Subtitles.Views
             out System.Drawing.Rectangle screenBounds)
         {
             screenBounds = System.Drawing.Rectangle.Empty;
-            if (element == null || element.Visibility != Visibility.Visible)
+            if (element == null || !element.IsVisible)
             {
                 return true;
             }
@@ -954,6 +954,15 @@ namespace GI_Subtitles.Views
                     "Debug overlay bounds are unavailable; skipping this OCR capture to avoid reading debug text.");
             }
 
+            FilterDesktopDebugOverlay(bitmap, captureBounds, masks, panelBounds);
+        }
+
+        internal static void FilterDesktopDebugOverlay(
+            Bitmap bitmap,
+            System.Drawing.Rectangle captureBounds,
+            System.Drawing.Rectangle[] masks,
+            System.Drawing.Rectangle panelBounds)
+        {
             if (masks.Length == 0)
             {
                 return;
@@ -1077,6 +1086,7 @@ namespace GI_Subtitles.Views
                     format,
                     bytesPerPixel,
                     colorKeyBounds,
+                    controlBounds,
                     panelBounds,
                     scanBounds);
                 return;
@@ -1162,6 +1172,7 @@ namespace GI_Subtitles.Views
                             }
                         }
                     }
+                    MaskDebugControls(data, bytesPerPixel, controlBounds, scanBounds);
                 }
             }
             finally
@@ -1177,6 +1188,7 @@ namespace GI_Subtitles.Views
             System.Drawing.Imaging.PixelFormat format,
             int bytesPerPixel,
             List<System.Drawing.Rectangle> colorKeyBounds,
+            List<System.Drawing.Rectangle> controlBounds,
             System.Drawing.Rectangle panelBounds,
             System.Drawing.Rectangle scanBounds)
         {
@@ -1213,10 +1225,38 @@ namespace GI_Subtitles.Views
                         }
                     }
                 }
+                MaskDebugControls(data, bytesPerPixel, controlBounds, scanBounds);
             }
             finally
             {
                 bitmap.UnlockBits(data);
+            }
+        }
+
+        // Desktop captures include the visible WPF buttons. Their borders and
+        // antialiased glyphs can survive color-key removal, especially after
+        // downsampling. Only blank their mapped rectangles, never the full panel.
+        private static unsafe void MaskDebugControls(
+            System.Drawing.Imaging.BitmapData data,
+            int bytesPerPixel,
+            List<System.Drawing.Rectangle> controlBounds,
+            System.Drawing.Rectangle scanBounds)
+        {
+            foreach (var control in controlBounds)
+            {
+                var bounds = System.Drawing.Rectangle.Intersect(control, scanBounds);
+                for (int y = bounds.Top; y < bounds.Bottom; y++)
+                {
+                    byte* pixel = (byte*)data.Scan0 + y * data.Stride + bounds.Left * bytesPerPixel;
+                    for (int x = bounds.Left; x < bounds.Right; x++, pixel += bytesPerPixel)
+                    {
+                        pixel[0] = pixel[1] = pixel[2] = 0;
+                        if (bytesPerPixel == 4)
+                        {
+                            pixel[3] = 255;
+                        }
+                    }
+                }
             }
         }
 
