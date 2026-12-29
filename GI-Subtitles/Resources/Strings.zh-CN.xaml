@@ -255,7 +255,7 @@
     <sys:String x:Key="Config_RecognizeDialogueOptions" xmlns:sys="clr-namespace:System;assembly=mscorlib">识别对话选项</sys:String>
     <sys:String x:Key="Config_DialogueOptionsPendingGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">请先点击「Apply」应用所选游戏，再设置对话选项识别。</sys:String>
     <sys:String x:Key="Config_DialogueOptionsUnsupported" xmlns:sys="clr-namespace:System;assembly=mscorlib">无法确认此游戏的前台窗口，暂不支持识别对话选项。</sys:String>
-    <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">仅在当前游戏处于前台时识别。悬停预览翻译，也可直接点击。开启配音后，确认选中才会朗读。&#10;根据已确认的选择学习选项位置和外观。仅在本机保存汇总特征，不保存截图或鼠标轨迹。关闭此项会清除本游戏的学习记录。</sys:String>
+    <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">仅在当前游戏处于前台时识别。将鼠标停在选项上预览翻译。开启配音后，确认选中才会朗读。&#10;根据已确认的选择学习选项位置和外观。仅在本机保存汇总特征，不保存截图或鼠标轨迹。关闭此项会清除本游戏的学习记录。</sys:String>
     <sys:String x:Key="ExtraPath_BoxDisplay" xmlns:sys="clr-namespace:System;assembly=mscorlib">框选显示区</sys:String>
     <sys:String x:Key="ExtraPath_ClearDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">清回默认</sys:String>
     <sys:String x:Key="ExtraPath_DialogueFollowVoicePrimary" xmlns:sys="clr-namespace:System;assembly=mscorlib">跟随配音来源</sys:String>

@@ -23,6 +23,8 @@ namespace GI_Subtitles.Services.OCR
         private Point _down, _up;
         private Target _hover, _pressed;
         private bool _waitingForFrame, _hoverMissed;
+        private Point? _anchor;
+        private int _settledSince, _nextProbe, _emptyProbes;
         private bool _recorded;
         internal DialogueChoicePatterns Patterns { get; set; }
         internal bool Confirmed { get; private set; }
@@ -34,13 +36,40 @@ namespace GI_Subtitles.Services.OCR
         internal bool TrackingClick => _pressed != null || _waitingForFrame;
         internal bool OverButton => _hover != null;
 
-        internal int CaptureInterval(Point pointer, bool familiar)
+        // Called after Current() on the UI tick, only when a capture can start.
+        // Keep checking a stationary cursor: a menu can appear underneath it.
+        internal bool ShouldCapture(Point pointer, int now, bool familiar = false)
         {
-            // Keep the pre-click frame fresh even when the user comes in from
-            // outside the menu. Confirm an accepted click after pointer exit.
-            if (TrackingClick) return 80;
-            if (pointer.X < 0 || pointer.Y < 0) return 320;
-            return OverButton || familiar ? 120 : 200;
+            if (Confirmed) return false;
+            // Only a known selection needs a post-release disappearance check.
+            if (_pressed != null)
+                return _upTime.HasValue && unchecked(now - _frameStart) >= 100;
+            if (pointer.X < 0 || pointer.Y < 0)
+            {
+                _anchor = null;
+                ClearFrames();
+                return false;
+            }
+            if (_hover != null)
+            {
+                _anchor = null;
+                return unchecked(now - _frameStart) >= (_hoverMissed ? 120 : 320);
+            }
+            if (!_anchor.HasValue || Math.Abs(_anchor.Value.X - pointer.X) > 6 ||
+                Math.Abs(_anchor.Value.Y - pointer.Y) > 6)
+            {
+                _anchor = pointer;
+                _settledSince = now;
+                _nextProbe = unchecked(now + (familiar ? 40 : 80));
+                _emptyProbes = 0;
+                return false;
+            }
+            if (unchecked(now - _nextProbe) < 0) return false;
+            // A hit goes through the hover path above. Back off repeated misses.
+            int delay = _emptyProbes == 0 ? 240 : _emptyProbes == 1 ? 480 : 800;
+            _emptyProbes = Math.Min(2, _emptyProbes + 1);
+            _nextProbe = unchecked(now + delay);
+            return true;
         }
 
         internal sealed class Target : IDisposable
@@ -50,8 +79,10 @@ namespace GI_Subtitles.Services.OCR
             internal Rect Text => Row.Text;
             internal readonly Size FrameSize;
             internal readonly Mat Image;
-            private readonly Mat _ink;
+            private readonly Mat _ink, _faintInk;
             private readonly int _inkCount;
+            private bool _retriedMatch, _retryPending;
+            internal bool NeedsOcr => Translation == null && (!Readable || _retryPending);
             internal string Translation, VoiceKey;
             internal bool Readable;
             internal int Attempts, RetryAt;
@@ -62,12 +93,29 @@ namespace GI_Subtitles.Services.OCR
                 Row = row;
                 using var crop = new Mat(frame, Text);
                 Image = crop.Clone();
-                _ink = Ink(Image);
+                _ink = Ink(Image, out _faintInk);
                 _inkCount = Cv2.CountNonZero(_ink);
+            }
+
+            // A cursor or a fade on the first frame can produce confident OCR
+            // with no translation. Give a different sample of the same row one
+            // more try. A genuine dictionary miss must not trigger an OCR loop.
+            internal void RefreshUnmatchedImage(Mat frame)
+            {
+                if (Translation != null || _retriedMatch || (!Readable && Attempts == 0)) return;
+                using var crop = new Mat(frame, Text);
+                if (Cv2.Norm(crop, Image) == 0) return;
+                crop.CopyTo(Image);
+                if (Readable)
+                {
+                    _retriedMatch = true;
+                    _retryPending = true;
+                }
             }
 
             internal Mat CopyForOcr()
             {
+                _retryPending = false;
                 // Small text from a downscaled game frame can fall below the
                 // detector's working size. Keep tracking in frame coordinates.
                 const int minHeight = 48;
@@ -77,27 +125,41 @@ namespace GI_Subtitles.Services.OCR
             }
 
             // Compare text strokes, not the scene visible through the translucent button.
-            private static Mat Ink(Mat image)
+            private static Mat Ink(Mat image, out Mat faint)
             {
                 using var gray = new Mat();
                 if (image.Channels() != 1) Cv2.CvtColor(image, gray, ColorConversionCodes.BGR2GRAY);
+                var source = image.Channels() == 1 ? image : gray;
+                // Reject low-contrast scenery moving behind translucent panels.
+                // Both polarities produce the same mask when a row is highlighted.
+                int side = Math.Max(7, (source.Height / 5) | 1);
+                using var background = new Mat();
+                Cv2.Blur(source, background, new Size(side, side));
                 var mask = new Mat();
-                // A highlighted button can swap dark and light. Stroke edges
-                // survive this inversion; raw white-pixel counts do not.
-                Cv2.Canny(image.Channels() == 1 ? image : gray, mask, 100, 210);
+                if (Cv2.Mean(source).Val0 < 128) Cv2.Subtract(source, background, mask);
+                else Cv2.Subtract(background, source, mask);
                 int border = Math.Max(1, mask.Height / 12);
                 using var top = mask.RowRange(0, border);
                 using var bottom = mask.RowRange(mask.Height - border, mask.Height);
                 top.SetTo(Scalar.Black);
                 bottom.SetTo(Scalar.Black);
+                // Faint pixels can support an existing stroke through a contrast
+                // change, but cannot establish a match on their own.
+                Cv2.MinMaxLoc(mask, out double _, out double peak);
+                double threshold = Math.Min(65, Math.Max(16, peak / 2));
+                faint = new Mat();
+                Cv2.Threshold(mask, faint, threshold / 2, 255, ThresholdTypes.Binary);
+                Cv2.Threshold(mask, mask, threshold, 255, ThresholdTypes.Binary);
                 return mask;
             }
 
             internal bool SameText(Mat frame, double minimum, bool allowShift = false)
             {
-                if (Text.Right > frame.Width || Text.Bottom > frame.Height || _inkCount == 0) return false;
+                if (Text.Right > frame.Width || Text.Bottom > frame.Height) return false;
                 using var crop = new Mat(frame, Text);
-                using var mask = Ink(crop);
+                if (_inkCount == 0) return Cv2.Norm(crop, Image) == 0;
+                using var mask = Ink(crop, out Mat support);
+                using var faint = support;
                 int count = Cv2.CountNonZero(mask);
                 double required = minimum * (_inkCount + count) / 2;
                 if (Math.Min(_inkCount, count) < required) return false;
@@ -105,7 +167,7 @@ namespace GI_Subtitles.Services.OCR
                 Cv2.BitwiseAnd(mask, _ink, common);
                 int overlap = Cv2.CountNonZero(common);
                 if (overlap >= required)
-                    return SameLocalStrokes(mask, _ink, _inkCount + count - 2 * overlap);
+                    return SameLocalStrokes(mask, _ink, faint, _faintInk, _inkCount + count - 2 * overlap);
                 if (!allowShift) return false;
 
                 // Downsampling and highlight animations can shift a whole row by one
@@ -115,12 +177,16 @@ namespace GI_Subtitles.Services.OCR
                 {
                     if (dx == 0 && dy == 0) continue;
                     int w = mask.Width - Math.Abs(dx), h = mask.Height - Math.Abs(dy);
-                    using var a = new Mat(mask, new Rect(Math.Max(0, dx), Math.Max(0, dy), w, h));
-                    using var b = new Mat(_ink, new Rect(Math.Max(0, -dx), Math.Max(0, -dy), w, h));
+                    var current = new Rect(Math.Max(0, dx), Math.Max(0, dy), w, h);
+                    var previous = new Rect(Math.Max(0, -dx), Math.Max(0, -dy), w, h);
+                    using var a = new Mat(mask, current);
+                    using var b = new Mat(_ink, previous);
                     Cv2.BitwiseAnd(a, b, common);
                     overlap = Cv2.CountNonZero(common);
-                    if (overlap >= required && SameLocalStrokes(a, b, _inkCount + count - 2 * overlap))
-                        return true;
+                    if (overlap < required) continue;
+                    using var faintA = new Mat(faint, current);
+                    using var faintB = new Mat(_faintInk, previous);
+                    if (SameLocalStrokes(a, b, faintA, faintB, _inkCount + count - 2 * overlap)) return true;
                 }
                 return false;
             }
@@ -128,7 +194,7 @@ namespace GI_Subtitles.Services.OCR
             // A single changed digit can leave the whole row almost identical.
             // Ignore one-pixel edge jitter in either direction, then look for a
             // cluster of new or missing strokes in a sliding glyph-sized window.
-            private static bool SameLocalStrokes(Mat a, Mat b, int differences)
+            private static bool SameLocalStrokes(Mat a, Mat b, Mat faintA, Mat faintB, int differences)
             {
                 int side = Math.Max(6, a.Height / 4);
                 if (differences <= side) return true;
@@ -136,8 +202,8 @@ namespace GI_Subtitles.Services.OCR
                 using var nearA = new Mat();
                 using var nearB = new Mat();
                 using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(3, 3));
-                Cv2.Dilate(a, nearA, kernel);
-                Cv2.Dilate(b, nearB, kernel);
+                Cv2.Dilate(faintA, nearA, kernel);
+                Cv2.Dilate(faintB, nearB, kernel);
                 Cv2.BitwiseAnd(nearA, nearB, nearA);
                 Cv2.BitwiseOr(a, b, nearB);
                 Cv2.Subtract(nearB, nearA, nearB);
@@ -154,6 +220,7 @@ namespace GI_Subtitles.Services.OCR
             {
                 Image.Dispose();
                 _ink.Dispose();
+                _faintInk.Dispose();
             }
         }
 
@@ -280,6 +347,7 @@ namespace GI_Subtitles.Services.OCR
             {
                 if (_hover.SameText(frame, 0.68, allowShift: true))
                 {
+                    _hover.RefreshUnmatchedImage(frame);
                     _hoverMissed = false;
                     return;
                 }
@@ -289,7 +357,13 @@ namespace GI_Subtitles.Services.OCR
                     return;
                 }
             }
-            Hover(Locate(frame, pointer), _frameTime);
+            var target = Locate(frame, pointer);
+            // Count pre-capture dwell once, but never carry it into a different
+            // menu that appeared later at a stationary pointer.
+            int entered = _hover == null && target != null && _anchor.HasValue &&
+                target.Row.Contains(_anchor.Value) && _emptyProbes == 1 ? _settledSince : _frameTime;
+            Hover(target, entered);
+            if (target != null) _anchor = null;
         }
 
         private void Hover(Target target, int now)
@@ -302,7 +376,7 @@ namespace GI_Subtitles.Services.OCR
 
         // A rejected press must not schedule an extra capture or enter the
         // waiting state. Pending confirmations from earlier clicks still run.
-        internal bool Press(Point pointer, int timestamp)
+        internal bool Press(Point pointer, int timestamp, bool captureInFlight = false)
         {
             if (pointer.X < 0 || pointer.Y < 0 || Confirmed) return false;
             // Even a different row can be stale. Only a capture started after
@@ -310,7 +384,10 @@ namespace GI_Subtitles.Services.OCR
             bool pending = _pressed != null && _upTime.HasValue &&
                 unchecked(timestamp - _upTime.Value) <= ConfirmWithinMs;
             var hit = CachedHit(pointer, timestamp, timestamp, pending ? _upTime : null);
-            if (pending && hit == null) return false;
+            // A press never starts a capture. Reuse a fresh hover sample or a
+            // sample already in flight, including a delayed input notification.
+            if (hit == null && (pending || (!captureInFlight &&
+                (_frame == null || unchecked(_frameStart - timestamp) <= 0)))) return false;
 
             CancelClick();
             _down = pointer;
@@ -368,16 +445,22 @@ namespace GI_Subtitles.Services.OCR
             return unchecked(now - _entered) >= HoverMs ? _hover : null;
         }
 
+        private void ClearFrames()
+        {
+            _frame?.Dispose();
+            _previous?.Dispose();
+            _frame = _previous = null;
+            _layout = _previousLayout = null;
+        }
+
         public void Dispose()
         {
             CancelClick();
             _lastSubtitleTime = null;
             _hover = null;
             _hoverMissed = false;
-            _frame?.Dispose();
-            _previous?.Dispose();
-            _frame = _previous = null;
-            _layout = _previousLayout = null;
+            _anchor = null;
+            ClearFrames();
             foreach (Target entry in _cache) entry.Dispose();
             _cache.Clear();
         }

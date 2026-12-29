@@ -127,6 +127,117 @@ namespace GI_Test
         }
 
         [TestMethod]
+        public void ContinuousMotionThroughTranslucentButtonDoesNotRestartHoverOrOcr()
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                DialogueChoiceTracker.Target original = null;
+                int probes = 0;
+                for (int time = 0; time <= 6000; time += 40)
+                {
+                    var target = tracker.Current(First, time);
+                    if (tracker.ShouldCapture(First, time))
+                    {
+                        var frame = Frame();
+                        // Scenery crossing the unused part of the text crop can
+                        // produce long Canny edges even through a dim panel.
+                        int x = 1430 + (++probes * 19) % 120;
+                        Cv2.Rectangle(frame, new Rect(x, 478, 21, 44), Scalar.All(115), -1);
+                        tracker.Observe(frame, time, First);
+                        target = tracker.Current(First, time);
+                    }
+                    if (time < DialogueChoiceTracker.HoverMs) continue;
+                    Assert.IsNotNull(target, $"Preview lost at {time}");
+                    if (original == null)
+                    {
+                        original = target;
+                        original.Translation = "Preview";
+                    }
+                    Assert.AreSame(original, target, $"Repeated OCR at {time}");
+                }
+                Assert.IsTrue(probes > 1 && probes <= 20);
+                Assert.IsNull(tracker.Current(Second, 6040));
+                Assert.IsFalse(tracker.ShouldCapture(Second, 6040));
+                Assert.IsTrue(tracker.ShouldCapture(Second, 6120));
+            }
+        }
+
+        [TestMethod]
+        public void DimTextRemainsVisibleAndCannotConfirmAnUnchangedButton()
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            using (var source = Frame())
+            using (var dim = new Mat())
+            {
+                var layout = DialogueButtonLocator.Detect(source);
+                source.ConvertTo(dim, source.Type(), 0.32, 34);
+                tracker.Observe(dim.Clone(), 100, First, layout);
+                var original = tracker.Current(First, 270);
+                Assert.IsNotNull(original);
+                original.Translation = "Preview";
+                foreach (int time in new[] { 420, 740 })
+                {
+                    dim.ConvertTo(dim, dim.Type(), 1, 2);
+                    tracker.Observe(dim.Clone(), time, First, layout);
+                    Assert.AreSame(original, tracker.Current(First, time));
+                }
+                Assert.IsTrue(tracker.Press(First, 800));
+                tracker.Release(First, 820);
+                tracker.Observe(dim.Clone(), 900, First, layout);
+                tracker.Observe(dim.Clone(), 1020, First, layout);
+                Assert.IsFalse(tracker.Confirmed);
+                tracker.Observe(Frame(false), 1140, First);
+                tracker.Observe(Frame(false), 1260, First);
+                Assert.IsTrue(tracker.Confirmed);
+            }
+        }
+
+        [TestMethod]
+        public void LeavingTheCaptureAreaInvalidatesOldClicksButNotPendingConfirmation()
+        {
+            var outside = new Point(-1, -1);
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(Frame(), 100, First);
+                Assert.IsNull(tracker.Current(outside, 280));
+                Assert.IsFalse(tracker.ShouldCapture(outside, 280));
+                Assert.IsFalse(tracker.Press(First, 400));
+                tracker.Observe(Frame(), 500, First);
+                Assert.IsTrue(tracker.Press(First, 700));
+                tracker.Release(First, 730);
+                Assert.IsTrue(tracker.ShouldCapture(outside, 760));
+                tracker.Observe(Frame(false), 760, outside);
+                Assert.IsTrue(tracker.ShouldCapture(outside, 880));
+                tracker.Observe(Frame(false), 880, outside);
+                Assert.IsTrue(tracker.Confirmed);
+                Assert.IsFalse(tracker.ShouldCapture(outside, 1000));
+            }
+        }
+
+        [TestMethod]
+        public void ReadableMissRetriesOnlyOnceOnChangedPixels()
+        {
+            using (var tracker = new DialogueChoiceTracker())
+            {
+                tracker.Observe(Frame(), 100, First);
+                var target = tracker.Current(First, 260);
+                target.Readable = true;
+                tracker.Observe(Frame(), 420, First);
+                Assert.IsFalse(target.NeedsOcr);
+                tracker.Observe(Frame(highlight: true), 740, First);
+                Assert.AreSame(target, tracker.Current(First, 740));
+                Assert.IsTrue(target.NeedsOcr, "Retry with the new highlighted image.");
+                using (var image = target.CopyForOcr())
+                    Assert.IsTrue(Cv2.Mean(image).Val0 > 128);
+                // Even a failed retry keeps the previous readable observation.
+                tracker.Observe(Frame(), 1060, First);
+                Assert.AreSame(target, tracker.Current(First, 1060));
+                Assert.IsTrue(target.Readable);
+                Assert.IsFalse(target.NeedsOcr, "A dictionary miss must not loop.");
+            }
+        }
+
+        [TestMethod]
         public void StationaryHoverSurvivesRepeatedMissingIconsTintAndSingleFrameLoss()
         {
             using (var tracker = new DialogueChoiceTracker())
@@ -281,7 +392,7 @@ namespace GI_Test
         {
             using (var tracker = new DialogueChoiceTracker())
             {
-                tracker.Press(First, 800);
+                tracker.Press(First, 800, captureInFlight: true);
                 tracker.Release(First, 824);
                 tracker.Observe(Frame(), 790, Away);
                 Assert.IsNotNull(tracker.Current(Away, 830));
@@ -363,7 +474,7 @@ namespace GI_Test
             {
                 tracker.Observe(Frame(false), 100, Away);
                 if (deferredInput) tracker.Observe(Frame(), started, Away, captureFinished: 235);
-                tracker.Press(Second, 210);
+                tracker.Press(Second, 210, captureInFlight: !deferredInput);
                 tracker.Release(Second, 225);
                 if (!deferredInput) tracker.Observe(Frame(), started, Away, captureFinished: 235);
                 Assert.IsTrue(tracker.Current(Away, 240).Button.Contains(Second));
@@ -619,7 +730,7 @@ namespace GI_Test
             using (var tracker = new DialogueChoiceTracker())
             {
                 tracker.Observe(Frame(false), 100, Away);
-                tracker.Press(Second, 190);
+                tracker.Press(Second, 190, captureInFlight: true);
                 tracker.Release(Second, 201);
                 tracker.Observe(Frame(), 195, Away);
                 var choice = tracker.Current(Away, 205);

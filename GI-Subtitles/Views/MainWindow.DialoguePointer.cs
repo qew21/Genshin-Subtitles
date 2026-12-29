@@ -31,8 +31,8 @@ namespace GI_Subtitles.Views
         private OptimizedMatcher _choiceMatcher;
         private string _choiceGame;
         private IntPtr _lastForeground;
-        private int _nextWindowLookup, _choiceEpoch, _lastChoiceCapture, _nextInputRetry;
-        private bool _choiceCaptureBusy, _captureImmediately;
+        private int _nextWindowLookup, _choiceEpoch, _nextInputRetry;
+        private bool _choiceCaptureBusy;
         private Choice _requestedChoice;
         private volatile string _choiceScanState = "not-armed";
         private DateTime _nextChoiceError;
@@ -130,7 +130,6 @@ namespace GI_Subtitles.Views
             }
             if (_choiceWindow == null || (!_choiceInput.IsActive && unchecked(now - _nextInputRetry) >= 0))
             {
-                _captureImmediately = true;
                 if (!_choiceInput.Start(new WindowInteropHelper(this).Handle))
                     _nextInputRetry = unchecked(now + 15000);
                 Logger.Log.Debug($"[DialogueOptions] game={game} client={window.ClientBounds} mouse={_choiceInput.IsActive}");
@@ -148,18 +147,7 @@ namespace GI_Subtitles.Views
                     !DialogueInForeground || unchecked(Environment.TickCount - time) > DialogueChoiceTracker.FrameLifetimeMs) return;
                 var area = _choiceArea;
                 Pixel pointer = area.Pointer(position, _overlaySession.Pairs);
-                if (down && _choices.Press(pointer, time))
-                {
-                    _captureImmediately = true;
-                    // Schedule an immediate capture on the WPF dispatcher, without
-                    // waiting for the next timer tick or taking over WM_INPUT.
-                    int epoch = _choiceEpoch;
-                    Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
-                    {
-                        if (epoch == _choiceEpoch && _captureImmediately && !_choiceCaptureBusy && DialogueInForeground)
-                            CaptureDialoguePointer(area, pointer);
-                    }));
-                }
+                if (down) _choices.Press(pointer, time, _choiceCaptureBusy);
                 if (up) _choices.Release(pointer, time);
             }
             catch (Exception ex) { DialogueFailure(ex); }
@@ -189,22 +177,17 @@ namespace GI_Subtitles.Views
                 Pixel pointer = area.Pointer(position, _overlaySession.Pairs);
                 UpdateDialogueChoice(pointer, now);
 
-                // Pre-click history must remain available even when the main OCR engine
-                // is busy. Never queue captures behind an outstanding capture.
+                if (_choiceCaptureBusy) return;
                 bool familiar = pointer.X >= 0 && _choices.Patterns.Contains(
                     new OpenCvSharp.Size(area.Client.Width, area.Client.Height),
                     new Pixel(position.X - area.Client.Left, position.Y - area.Client.Top));
-                int interval = _choices.CaptureInterval(pointer, familiar);
-                if (_choiceCaptureBusy || (!_captureImmediately && unchecked(now - _lastChoiceCapture) < interval)) return;
-                CaptureDialoguePointer(area, pointer);
+                if (_choices.ShouldCapture(pointer, now, familiar)) CaptureDialoguePointer(area, pointer);
             }
             catch (Exception ex) { DialogueFailure(ex); }
         }
 
         private async void CaptureDialoguePointer(DialogueChoiceArea area, Pixel requestedAt)
         {
-            _captureImmediately = false;
-            _lastChoiceCapture = Environment.TickCount;
             _choiceCaptureBusy = true;
             int epoch = _choiceEpoch;
             int recognitionEpoch = _recognitionEpoch;
@@ -305,7 +288,7 @@ namespace GI_Subtitles.Views
             }
 
             if (_overlaySession.SetDialogueHoverPreview(target?.Translation, target?.VoiceKey)) ApplyDialogueChoiceEchoOverlay();
-            if (target == null || target.Translation != null || target.Readable || _requestedChoice != null ||
+            if (target == null || !target.NeedsOcr || _requestedChoice != null ||
                 data?.engine == null || data.Matcher == null) return;
             if (target.Attempts > 0 && unchecked(now - target.RetryAt) < 0) return;
             _requestedChoice = target;
@@ -388,7 +371,7 @@ namespace GI_Subtitles.Views
                     matcher == data.Matcher && _overlaySession.IsOcrWorkCurrent(LiveOverlaySession.DialogueOptionsOcrSlot, generation);
                 if (!current) return;
                 text = result.line;
-                target.Readable = result.readable;
+                target.Readable |= result.readable;
                 if (!string.IsNullOrWhiteSpace(result.translation))
                 {
                     target.Translation = result.translation.Trim();

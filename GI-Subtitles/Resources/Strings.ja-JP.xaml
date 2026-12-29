@@ -247,7 +247,7 @@
     <sys:String x:Key="Config_RecognizeDialogueOptions" xmlns:sys="clr-namespace:System;assembly=mscorlib">会話選択肢を認識</sys:String>
     <sys:String x:Key="Config_DialogueOptionsPendingGame" xmlns:sys="clr-namespace:System;assembly=mscorlib">「Apply」でゲームを切り替えてから、会話選択肢の認識を設定してください。</sys:String>
     <sys:String x:Key="Config_DialogueOptionsUnsupported" xmlns:sys="clr-namespace:System;assembly=mscorlib">このゲームの前面ウィンドウを特定できないため、会話選択肢の認識は利用できません。</sys:String>
-    <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">このゲームが最前面にあるときだけ認識します。選択肢にマウスを合わせると翻訳を表示します。すぐにクリックすることもできます。音声が有効な場合は選択が確定したときだけ読み上げます。&#10;確定した選択から選択肢の位置や見た目を学習し、特徴の集計結果だけを端末に保存します。画面やマウスの軌跡は保存しません。オフにすると、このゲームの学習データが消去されます。</sys:String>
+    <sys:String x:Key="Config_RecognizeDialogueOptions_Tooltip" xmlns:sys="clr-namespace:System;assembly=mscorlib">このゲームが最前面にあるときだけ認識します。選択肢にマウスを合わせると翻訳を表示します。音声が有効な場合は選択が確定したときだけ読み上げます。&#10;確定した選択から選択肢の位置や見た目を学習し、特徴の集計結果だけを端末に保存します。画面やマウスの軌跡は保存しません。オフにすると、このゲームの学習データが消去されます。</sys:String>
     <sys:String x:Key="ExtraPath_BoxDisplay" xmlns:sys="clr-namespace:System;assembly=mscorlib">表示区を枠選</sys:String>
     <sys:String x:Key="ExtraPath_ClearDefault" xmlns:sys="clr-namespace:System;assembly=mscorlib">既定に戻す</sys:String>
     <sys:String x:Key="ExtraPath_DialogueFollowVoicePrimary" xmlns:sys="clr-namespace:System;assembly=mscorlib">音声ソースに追従</sys:String>

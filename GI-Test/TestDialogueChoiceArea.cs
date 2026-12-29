@@ -206,20 +206,30 @@ namespace GI_Test
         }
 
         [TestMethod]
-        public void InactivePointerSlowsScanningButAnUnresolvedPressStillGetsFastConfirmation()
+        public void OnlySettledPointersRequestCapturesAndEmptyRegionsBackOff()
         {
             using (var tracker = new DialogueChoiceTracker())
             {
                 var inside = new Point(100, 100);
-                int idle = tracker.CaptureInterval(Outside, true);
-                int normal = tracker.CaptureInterval(inside, false);
-                Assert.IsTrue(idle > normal && idle < DialogueChoiceTracker.FrameLifetimeMs);
-                Assert.IsTrue(tracker.CaptureInterval(inside, true) < normal);
-                Assert.IsTrue(tracker.Press(inside, 100));
-                Assert.IsTrue(tracker.CaptureInterval(Outside, false) < normal);
-                tracker.Release(Outside, 110);
+                for (int time = 0; time < 1000; time += 40)
+                {
+                    Assert.IsFalse(tracker.ShouldCapture(Outside, time, true));
+                    Assert.IsFalse(tracker.ShouldCapture(new Point(100 + time, 100), time));
+                }
+                Assert.IsFalse(tracker.Press(inside, 1000));
                 Assert.IsFalse(tracker.TrackingClick);
-                Assert.AreEqual(idle, tracker.CaptureInterval(Outside, false));
+                Assert.IsFalse(tracker.ShouldCapture(inside, 1000));
+                Assert.IsFalse(tracker.ShouldCapture(inside, 1040));
+                Assert.IsTrue(tracker.ShouldCapture(inside, 1080));
+                Assert.IsFalse(tracker.ShouldCapture(inside, 1280));
+                Assert.IsTrue(tracker.ShouldCapture(inside, 1320));
+                Assert.IsFalse(tracker.ShouldCapture(inside, 1760));
+                Assert.IsTrue(tracker.ShouldCapture(inside, 1800));
+                Assert.IsFalse(tracker.ShouldCapture(inside, 2440));
+                Assert.IsTrue(tracker.ShouldCapture(inside, 2600));
+                Assert.IsFalse(tracker.ShouldCapture(Outside, 3600));
+                Assert.IsFalse(tracker.ShouldCapture(inside, 3640, true));
+                Assert.IsTrue(tracker.ShouldCapture(inside, 3680, true));
             }
         }
 
